@@ -1661,10 +1661,13 @@ window.__ModuleLoader__.load({
       const [revision, setRevision] = React.useState(0);
       const [expanded, setExpanded] = React.useState(null);
       React.useEffect(() => subscribeSettings(() => setRevision((value) => value + 1)), []);
+      React.useEffect(() => subscribePanelShown(() => setRevision((value) => value + 1)), []);
       const cards = typeof React.useSyncExternalStore === 'function'
         ? React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
         : store.getSnapshot();
-      if (!settings.cards || cards.length === 0) return null;
+      // The panel already lists every waiting Session, so no corner card while
+      // it is on screen; closing it brings the cards straight back.
+      if (!settings.cards || panelIsShown() || cards.length === 0) return null;
       const detail = settings.cardDetail;
       const stack = settings.cardStack;
       const open = (sessionId) => {
@@ -1785,12 +1788,55 @@ window.__ModuleLoader__.load({
       color: 'var(--dsw-alias-label-secondary)',
     };
 
+    /*
+     * Whether any Session panel is mounted right now. The panel unmounts its
+     * sections when it hides, so a mounted section is the honest signal; the
+     * corner cards then stay out of the way because the same list is already
+     * on screen. Counting keeps overlapping Chat Views honest.
+     */
+    let panelSectionsMounted = 0;
+    const panelShownListeners = new Set();
+
+    /** Tell every corner card that the panel appeared or disappeared. */
+    function notifyPanelShown() {
+      for (const listener of panelShownListeners) {
+        try {
+          listener();
+        } catch (error) {
+          console.warn('[sound-alerts] a panel listener failed', error);
+        }
+      }
+    }
+
+    /** Record one mounted or unmounted panel section. */
+    function countPanelSection(delta) {
+      panelSectionsMounted = Math.max(0, panelSectionsMounted + delta);
+      notifyPanelShown();
+    }
+
+    /** Whether a Session panel is on screen. */
+    function panelIsShown() {
+      return panelSectionsMounted > 0;
+    }
+
+    /** Subscribe to panel appearance and disappearance. */
+    function subscribePanelShown(listener) {
+      panelShownListeners.add(listener);
+      return () => panelShownListeners.delete(listener);
+    }
+
     /** Rows the section shows before it folds the rest into one line. */
     const PANEL_ROW_LIMIT = 5;
 
     function AlertsSection({ store, openSession, onAnswer, dismissOverlay }) {
       const [, setRevision] = React.useState(0);
       React.useEffect(() => subscribeSettings(() => setRevision((value) => value + 1)), []);
+      // The panel renders its sections only while it shows, so this mount is
+      // what tells the corner cards to stand down.
+      React.useEffect(() => {
+        countPanelSection(1);
+        return () => countPanelSection(-1);
+      }, []);
       const cards = typeof React.useSyncExternalStore === 'function'
         ? React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
         : store.getSnapshot();
@@ -2100,6 +2146,10 @@ window.__ModuleLoader__.load({
         play: (kind, sessionId) => playAlert(kind, sessionId),
         playConfirm: () => playConfirm(),
         collectAlerts,
+        setPanelShown: (shown) => {
+          panelSectionsMounted = shown ? 1 : 0;
+          notifyPanelShown();
+        },
         setCards: (cards) => updateSettings({ cards: cards !== false }),
         setCardDetail: (detail) => updateSettings({ cardDetail: detail }),
         setCardStack: (stack) => updateSettings({ cardStack: stack }),

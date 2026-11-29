@@ -1139,3 +1139,28 @@ test('the panel section title follows the dictionary', () => {
   assert.equal(entry.entry.label(), '会话提醒');
   harness.dispose();
 });
+
+test('the corner cards stand down while the Session panel shows the same list', () => {
+  const harness = applyFresh();
+  harness.setById('s1', { id: 's1', displayTitle: 'Fix the build', retainedBy: {} });
+  harness.publish(new Map([['s1', pendingApproval()]]));
+  assert.ok(findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'approval'), 'the card shows while the panel is closed');
+  const before = hook.cards().length;
+  hook.setPanelShown(true);
+  assert.equal(expand(renderCards(harness)), null, 'no corner card while the panel is on screen');
+  assert.equal(hook.cards().length, before, 'the alert itself stays, so the panel keeps listing it');
+  hook.setPanelShown(false);
+  assert.ok(findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'approval'), 'closing the panel brings the card back');
+  harness.dispose();
+});
+
+test('the panel switch never silences a chime', () => {
+  const harness = applyFresh();
+  harness.setById('s1', { id: 's1', displayTitle: 'Fix the build', retainedBy: {} });
+  hook.setPanelShown(true);
+  const before = startedCount();
+  harness.publish(new Map([['s1', pendingApproval()]]));
+  assert.ok(startedCount() > before, 'the chime still plays while the panel covers the alert');
+  hook.setPanelShown(false);
+  harness.dispose();
+});

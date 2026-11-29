@@ -41,7 +41,10 @@ card appears in the top-right corner of the window, next to the chime:
 - a finished-turn card stays whole for four seconds, then shrinks to a small
   pill so it does not cover the conversation you moved on to;
 - opening that Session by any route (a card, the session tree, a shortcut)
-  retires its card, and the Session you are currently reading never gets one.
+  retires its card, and the Session you are currently reading never gets one;
+- while the Session panel is on screen no corner card appears at all: the panel
+  already lists every waiting Session, and closing the panel brings the cards
+  straight back.
 
 Card detail is configurable — *minimal* (title, kind and the request line), *medium* (plus the
 first pending line and the time) or *detailed* (plus an expander with the
@@ -68,7 +71,10 @@ waiting for you. It is the same alert list as the corner cards, in panel form:
 - five rows show at once, the rest fold into a `More waiting: N` line;
 - when nothing waits the section renders nothing and the panel drops its title,
   so the panel never shows an empty heading. The section ignores the card
-  switch: it is a panel view of who needs you, not an overlay.
+  switch: it is a panel view of who needs you, not an overlay;
+- a visible panel replaces the corner cards (the panel unmounts its sections
+  when it hides, which is exactly the signal the cards listen to), so the same
+  alert never shows twice.
 
 The cards and the chimes are separate modules: turning cards off never changes a
 chime, muting never hides a card, and a failing card cannot stop the sound. The
