@@ -17,6 +17,13 @@
  * utilities for quick muting, and the same preferences appear as rows in
  * Settings → General.
  *
+ * The same transitions can also raise a card in the frame-wide overlay corner
+ * for a Session the user is *not* looking at: an approval or a question card
+ * stays until it is dismissed or its Session is opened, a completion card
+ * shrinks to a small pill after four seconds. Cards are a separate module from
+ * the chimes — their own store, their own subscription, their own failures —
+ * so turning cards off or breaking them cannot change what the chimes do.
+ *
  * Subagent Sessions are ignored: their turns start and stop constantly and
  * would turn the feature into noise.
  */
@@ -59,6 +66,28 @@ window.__ModuleLoader__.load({
       'Pulse': 'Pulse',
       'Only when I am elsewhere': 'Only when I am elsewhere',
       'Every turn': 'Every turn',
+      'Session alerts': 'Session alerts',
+      'Needs approval': 'Needs approval',
+      'Needs a choice': 'Needs a choice',
+      'Finished': 'Finished',
+      'Open session': 'Open session',
+      'Dismiss': 'Dismiss',
+      'Expand': 'Expand',
+      'Collapse': 'Collapse',
+      'Waiting for you': 'Waiting for you',
+      'Chimes and cards for Sessions that need you.': 'Chimes and cards for Sessions that need you.',
+      'Sound': 'Sound',
+      'Cards': 'Cards',
+      'On-screen cards': 'On-screen cards',
+      'Show a card in the corner when another Session needs you. Completion cards shrink to a pill after four seconds.': 'Show a card in the corner when another Session needs you. Completion cards shrink to a pill after four seconds.',
+      'Card detail': 'Card detail',
+      'Minimal': 'Minimal',
+      'Medium': 'Medium',
+      'Detailed': 'Detailed',
+      'Several waiting Sessions': 'Several waiting Sessions',
+      'One card per Session': 'One card per Session',
+      'One combined card': 'One combined card',
+      'Only the newest': 'Only the newest',
     });
     const ZH = Object.freeze({
       'Sound alerts': '音效提醒',
@@ -87,6 +116,28 @@ window.__ModuleLoader__.load({
       'Pulse': '电子脉冲',
       'Only when I am elsewhere': '仅在我不看着时',
       'Every turn': '每个回合',
+      'Session alerts': '会话提醒',
+      'Needs approval': '等待授权',
+      'Needs a choice': '等待选择',
+      'Finished': '已完成',
+      'Open session': '打开会话',
+      'Dismiss': '关闭',
+      'Expand': '展开',
+      'Collapse': '收起',
+      'Waiting for you': '等你处理',
+      'Chimes and cards for Sessions that need you.': '会话需要你时，用提示音和卡片提醒。',
+      'Sound': '声音',
+      'Cards': '卡片',
+      'On-screen cards': '右上角卡片',
+      'Show a card in the corner when another Session needs you. Completion cards shrink to a pill after four seconds.': '其他会话需要你时在右上角弹一张卡片；完成卡片四秒后缩成小条。',
+      'Card detail': '卡片详细程度',
+      'Minimal': '最简',
+      'Medium': '中等',
+      'Detailed': '详细',
+      'Several waiting Sessions': '多个会话等待时',
+      'One card per Session': '每个会话一张',
+      'One combined card': '合并成一张',
+      'Only the newest': '只显示最新',
     });
 
     /* ------------------------------- settings ------------------------------- */
@@ -115,11 +166,25 @@ window.__ModuleLoader__.load({
       return Math.min(VOLUME_MAX, Math.max(VOLUME_MIN, snapped));
     }
 
+    /**
+     * The cards are the on-screen half of the same feature: a Session that is
+     * not the one on screen raises a card in the frame corner. A completion
+     * card shrinks to a pill after four seconds; the others stay until they are
+     * dismissed or their Session is opened.
+     */
+    const CARD_DONE_SHRINK_MS = 4000;
+    const CARD_MAX_VISIBLE = 3;
+    const CARD_DETAILS = Object.freeze(['minimal', 'medium', 'detailed']);
+    const CARD_STACKS = Object.freeze(['each', 'merged', 'latest']);
+
     const DEFAULT_SETTINGS = Object.freeze({
       muted: false,
       doneMode: 'away',
       chimes: DEFAULT_CHIMES,
       volumes: DEFAULT_VOLUMES,
+      cards: true,
+      cardDetail: 'medium',
+      cardStack: 'each',
     });
 
     function normalizeSettings(parsed) {
@@ -141,10 +206,15 @@ window.__ModuleLoader__.load({
         doneMode: parsed?.doneMode === 'always' ? 'always' : 'away',
         chimes: Object.freeze(chimes),
         volumes: Object.freeze(volumes),
+        cards: parsed?.cards !== false,
+        cardDetail: CARD_DETAILS.includes(parsed?.cardDetail) ? parsed.cardDetail : 'medium',
+        cardStack: CARD_STACKS.includes(parsed?.cardStack) ? parsed.cardStack : 'each',
       };
     }
 
     let settings = DEFAULT_SETTINGS;
+    /** The card store of the active context, or null while the plugin is off. */
+    let cardStore = null;
     const settingsListeners = new Set();
 
     function readSettings() {
@@ -394,6 +464,266 @@ window.__ModuleLoader__.load({
       if (alerts.length === 0) return;
       const ranked = [...alerts].sort((a, b) => ALERT_PRIORITY[a.kind] - ALERT_PRIORITY[b.kind]);
       playAlert(ranked[0].kind, ranked[0].sessionId);
+    }
+
+    /* --------------------------------- cards -------------------------------- */
+
+    /**
+     * The Session that occupies the main view, read from the Session list's
+     * retain counters: the main view retains its Session with `mainView`, so
+     * this needs no extra selection service.
+     */
+    function mainSessionIdOf(listState) {
+      const byId = listState?.byId;
+      if (!byId || typeof byId !== 'object') return undefined;
+      for (const id of Object.keys(byId)) {
+        const retained = byId[id]?.retainedBy;
+        if (retained && typeof retained === 'object' && retained.mainView > 0) return id;
+      }
+      return undefined;
+    }
+
+    function firstLineOf(value, limit = 96) {
+      if (typeof value !== 'string') return '';
+      const line = value.trim().split('\n')[0].trim();
+      return line.length > limit ? `${line.slice(0, limit - 1)}…` : line;
+    }
+
+    /**
+     * The read-only lines a card can show for a pending interaction. Only
+     * strings that the pending object actually carries are used, so an
+     * unexposed field simply shows less instead of inventing content.
+     */
+    function pendingLines(status) {
+      const pending = status?.pendingInteraction;
+      const lines = [];
+      if (!pending) return lines;
+      const push = (value) => {
+        const line = typeof value === 'string' ? value.trim() : '';
+        if (line !== '' && !lines.includes(line)) lines.push(line);
+      };
+      push(pending.toolName);
+      push(pending.displayReason ?? pending.reason);
+      push(pending.question);
+      push(pending.prompt);
+      push(pending.detail);
+      if (Array.isArray(pending.options)) {
+        for (const option of pending.options) push(typeof option === 'string' ? option : option?.label);
+      }
+      return lines;
+    }
+
+    /** The one-line hint under the card title; the detailed level expands it. */
+    function cardHint(status, kind) {
+      if (kind === 'done') return '';
+      const lines = pendingLines(status);
+      return firstLineOf(lines[0] ?? '');
+    }
+
+    /**
+     * Compare two status snapshots and name the cards that should appear: the
+     * same transitions as the chimes, but only for Sessions the user is not
+     * looking at. The cards are independent of mute and of the completion-chime
+     * timing — turning either off never changes what the cards do.
+     */
+    function collectCards(previous, next, { summaryOf, mainId } = {}) {
+      const cards = [];
+      if (!(next instanceof Map)) return cards;
+      for (const [sessionId, current] of next) {
+        if (sessionId === mainId) continue;
+        const summary = summaryOf?.(sessionId);
+        if (summary?.origin === 'subagent') continue;
+        const before = previous?.get?.(sessionId);
+        const kind = interactionKind(current);
+        if (kind !== null && interactionKey(current) !== interactionKey(before)) {
+          cards.push({ sessionId, kind, hint: cardHint(current, kind), lines: pendingLines(current) });
+          continue;
+        }
+        if (before?.running === true && current.running === false) {
+          cards.push({ sessionId, kind: 'done', hint: '', lines: [] });
+        }
+      }
+      return cards;
+    }
+
+    /**
+     * The card list. A tiny observable store with an injectable timer so the
+     * four-second shrink is testable without waiting; the React half only reads
+     * it through `useSyncExternalStore`.
+     */
+    function createCardStore(options = {}) {
+      const schedule = options.setTimeout ?? ((fn, ms) => globalThis.setTimeout?.(fn, ms));
+      const cancel = options.clearTimeout ?? ((handle) => globalThis.clearTimeout?.(handle));
+      const timers = new Map();
+      let cards = Object.freeze([]);
+      const listeners = new Set();
+      const emit = () => {
+        for (const listener of [...listeners]) {
+          try {
+            listener();
+          } catch {
+            /* a broken card must not break the others */
+          }
+        }
+      };
+      const publish = (next) => {
+        cards = Object.freeze(next);
+        emit();
+      };
+      const clearTimer = (id) => {
+        const handle = timers.get(id);
+        if (handle === undefined) return;
+        timers.delete(id);
+        try {
+          cancel?.(handle);
+        } catch {
+          /* timer already fired */
+        }
+      };
+      const shrink = (id) => {
+        clearTimer(id);
+        if (!cards.some((card) => card.id === id && card.phase === 'full')) return;
+        publish(cards.map((card) => (card.id === id ? { ...card, phase: 'compact' } : card)));
+      };
+      const dismiss = (sessionId, kind) => {
+        const keep = cards.filter((card) => card.sessionId !== sessionId || (kind !== undefined && card.kind !== kind));
+        if (keep.length === cards.length) return;
+        for (const card of cards) if (!keep.includes(card)) clearTimer(card.id);
+        publish(keep);
+      };
+      const add = (entries) => {
+        const next = [...cards];
+        for (const entry of entries) {
+          if (!entry?.sessionId) continue;
+          const id = `${entry.sessionId}:${entry.kind}`;
+          if (next.some((card) => card.id === id)) continue;
+          next.push(Object.freeze({
+            id,
+            sessionId: entry.sessionId,
+            kind: entry.kind,
+            title: entry.title ?? '',
+            hint: entry.hint ?? '',
+            lines: Array.isArray(entry.lines) ? Object.freeze(entry.lines.filter((line) => typeof line === 'string')) : Object.freeze([]),
+            phase: 'full',
+            at: Date.now(),
+          }));
+          if (entry.kind === 'done') {
+            timers.set(id, schedule?.(() => shrink(id), CARD_DONE_SHRINK_MS));
+          }
+        }
+        if (next.length !== cards.length) publish(next);
+      };
+      const retitle = (summaryOf) => {
+        let changed = false;
+        const next = cards.map((card) => {
+          const title = summaryOf?.(card.sessionId)?.displayTitle;
+          if (typeof title !== 'string' || title === '' || title === card.title) return card;
+          changed = true;
+          return { ...card, title };
+        });
+        if (changed) publish(next);
+      };
+      return {
+        getSnapshot: () => cards,
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        },
+        add,
+        shrink,
+        dismiss,
+        dismissSession: (sessionId) => dismiss(sessionId),
+        retitle,
+        clear() {
+          for (const card of cards) clearTimer(card.id);
+          publish([]);
+        },
+        size: () => cards.length,
+        dispose() {
+          for (const card of cards) clearTimer(card.id);
+          publish([]);
+          listeners.clear();
+        },
+      };
+    }
+
+    /**
+     * Feed the store from the Session list and the status table. Wrapped in its
+     * own effect and its own try/catch so a card failure can never reach the
+     * chime path.
+     */
+    function startCardEngine(ctx, store) {
+      const uiSession = runtimeService(ctx, 'uiSession');
+      let observable;
+      try {
+        observable = uiSession?.sessionStatus;
+      } catch {
+        observable = undefined;
+      }
+      if (!observable || typeof observable.subscribe !== 'function') return () => {};
+      const sessions = runtimeService(ctx, 'sessions');
+      const list = sessions?.list;
+      const summaryOf = (sessionId) => {
+        try {
+          return list?.getSnapshot?.()?.byId?.[sessionId];
+        } catch {
+          return undefined;
+        }
+      };
+      const mainOf = () => {
+        try {
+          return mainSessionIdOf(list?.getSnapshot?.());
+        } catch {
+          return undefined;
+        }
+      };
+      let previous = snapshotOf(observable) ?? new Map();
+      let main = mainOf();
+      let stopped = false;
+      const sync = () => {
+        if (stopped) return;
+        /*
+         * One bad card must not escape into the observable, where it could stop
+         * the chime listener that shares the same Session status table.
+         */
+        try {
+          const nextMain = mainOf();
+          if (nextMain !== main) {
+            main = nextMain;
+            // Opening that Session by any route (a card, the tree, a shortcut)
+            // retires its cards.
+            if (nextMain !== undefined) store.dismissSession(nextMain);
+          }
+          const next = snapshotOf(observable);
+          if (next && next !== previous) {
+            const raised = collectCards(previous, next, { summaryOf, mainId: main });
+            previous = next;
+            if (raised.length > 0) {
+              store.add(raised.map((card) => ({ ...card, title: summaryOf(card.sessionId)?.displayTitle ?? '' })));
+            }
+          }
+        } catch (error) {
+          console.warn('[sound-alerts] skipped one card update', error);
+        }
+      };
+      const offStatus = observable.subscribe(sync);
+      const offList = typeof list?.subscribe === 'function' ? list.subscribe(sync) : () => {};
+      return () => {
+        stopped = true;
+        try {
+          offStatus?.();
+        } catch {
+          /* already torn down */
+        }
+        try {
+          offList?.();
+        } catch {
+          /* same */
+        }
+        store.clear();
+      };
     }
 
     /* --------------------------- session status diff ------------------------- */
@@ -894,6 +1224,396 @@ window.__ModuleLoader__.load({
       }),
     ]);
 
+    /* -------------------------------- cards UI ------------------------------ */
+
+    const cardLayerStyle = {
+      position: 'fixed',
+      top: 48,
+      right: 16,
+      zIndex: 30,
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: 'flex-end',
+      gap: 8,
+      maxWidth: 'min(320px, calc(100vw - 32px))',
+      pointerEvents: 'none',
+    };
+
+    const alertCardStyle = {
+      pointerEvents: 'auto',
+      display: 'flex',
+      flexDirection: 'column',
+      gap: 4,
+      width: 300,
+      maxWidth: '100%',
+      padding: '10px 12px',
+      borderRadius: 10,
+      border: '1px solid var(--dsw-alias-border-l1)',
+      background: 'var(--dsw-alias-bg-layer-1)',
+      boxShadow: '0 8px 24px rgba(0, 0, 0, 0.18)',
+      textAlign: 'left',
+    };
+
+    const cardHeadStyle = {
+      display: 'flex',
+      alignItems: 'center',
+      gap: 8,
+      minWidth: 0,
+    };
+
+    const cardGlyphStyle = {
+      flex: 'none',
+      display: 'inline-flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      width: 16,
+      height: 16,
+      borderRadius: 8,
+      fontSize: 11,
+      fontWeight: 700,
+      lineHeight: '16px',
+      color: 'var(--dsw-alias-bg-base)',
+    };
+
+    const cardTitleButtonStyle = {
+      flex: '1 1 auto',
+      minWidth: 0,
+      padding: 0,
+      margin: 0,
+      border: 'none',
+      background: 'transparent',
+      font: 'inherit',
+      fontSize: 13,
+      fontWeight: 600,
+      lineHeight: '18px',
+      color: 'var(--dsw-alias-label-primary)',
+      textAlign: 'left',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      whiteSpace: 'nowrap',
+      outlineOffset: 2,
+      cursor: 'pointer',
+    };
+
+    const cardCloseStyle = {
+      flex: 'none',
+      width: 20,
+      height: 20,
+      padding: 0,
+      border: 'none',
+      borderRadius: 6,
+      background: 'transparent',
+      color: 'var(--dsw-alias-label-secondary)',
+      fontSize: 14,
+      lineHeight: '20px',
+      outlineOffset: 2,
+      cursor: 'pointer',
+    };
+
+    const cardKindStyle = {
+      fontSize: 12,
+      lineHeight: '16px',
+      fontWeight: 600,
+    };
+
+    const cardHintStyle = {
+      fontSize: 12,
+      lineHeight: '16px',
+      color: 'var(--dsw-alias-label-secondary)',
+      whiteSpace: 'pre-wrap',
+      wordBreak: 'break-word',
+    };
+
+    const cardExpandButtonStyle = {
+      alignSelf: 'flex-start',
+      marginTop: 2,
+      padding: '0 6px',
+      height: 22,
+      borderRadius: 6,
+      border: '1px solid var(--dsw-alias-border-l1)',
+      background: 'transparent',
+      color: 'var(--dsw-alias-label-secondary)',
+      fontSize: 12,
+      outlineOffset: 2,
+      cursor: 'pointer',
+    };
+
+    const cardExpandedStyle = {
+      marginTop: 4,
+      maxHeight: 320,
+      overflow: 'auto',
+      padding: '8px 10px',
+      borderRadius: 8,
+      background: 'var(--dsw-alias-bg-layer-2)',
+      color: 'var(--dsw-alias-label-primary)',
+      fontSize: 12,
+      lineHeight: '18px',
+      whiteSpace: 'pre-wrap',
+      wordBreak: 'break-word',
+      userSelect: 'text',
+      cursor: 'text',
+    };
+
+    const cardPillStyle = {
+      pointerEvents: 'auto',
+      display: 'flex',
+      alignItems: 'center',
+      gap: 6,
+      maxWidth: 240,
+      padding: '5px 8px',
+      borderRadius: 999,
+      border: '1px solid var(--dsw-alias-border-l1)',
+      background: 'var(--dsw-alias-bg-layer-1)',
+      boxShadow: '0 6px 18px rgba(0, 0, 0, 0.14)',
+    };
+
+    const CARD_KIND_COLORS = Object.freeze({
+      approval: 'var(--dsw-alias-state-warn-primary)',
+      question: 'var(--dsw-alias-brand-primary)',
+      done: 'var(--dsw-alias-state-success-primary)',
+    });
+    const CARD_KIND_GLYPHS = Object.freeze({ approval: '!', question: '?', done: '✓' });
+    const CARD_KIND_KEYS = Object.freeze({
+      approval: 'Needs approval',
+      question: 'Needs a choice',
+      done: 'Finished',
+    });
+
+    function cardKindLabel(kind) {
+      return tr(CARD_KIND_KEYS[kind] ?? 'Session alerts');
+    }
+
+    function cardExpandText(card) {
+      const lines = Array.isArray(card.lines) ? card.lines.filter((line) => typeof line === 'string' && line !== '') : [];
+      return lines.length > 0 ? lines.join('\n') : tr('Details are shown in the conversation.');
+    }
+
+    function AlertCard({ card, detail, expanded, onToggleExpand, onOpen, onDismiss }) {
+      const title = card.title !== '' ? card.title : tr('Session alerts');
+      const glyphStyle = { ...cardGlyphStyle, background: CARD_KIND_COLORS[card.kind] ?? 'var(--dsw-alias-label-secondary)' };
+      if (card.phase === 'compact') {
+        return h('div', { style: cardPillStyle, 'data-sound-alerts-card': 'compact', 'data-session-id': card.sessionId },
+          h('span', { style: { ...glyphStyle, width: 14, height: 14, fontSize: 10, lineHeight: '14px' } }, CARD_KIND_GLYPHS[card.kind] ?? '•'),
+          h('button', {
+            type: 'button',
+            style: { ...cardTitleButtonStyle, flex: '1 1 auto', fontSize: 12, fontWeight: 500 },
+            'aria-label': `${tr('Open session')}: ${title}`,
+            title: tr('Open session'),
+            onClick: onOpen,
+          }, title),
+          h('button', {
+            type: 'button',
+            style: { ...cardCloseStyle, width: 16, height: 16, lineHeight: '16px' },
+            'aria-label': tr('Dismiss'),
+            title: tr('Dismiss'),
+            onClick: onDismiss,
+          }, '×'));
+      }
+      return h('div', { style: alertCardStyle, 'data-sound-alerts-card': card.kind, 'data-session-id': card.sessionId },
+        h('div', { style: cardHeadStyle },
+          h('span', { style: glyphStyle }, CARD_KIND_GLYPHS[card.kind] ?? '•'),
+          h('button', {
+            type: 'button',
+            style: cardTitleButtonStyle,
+            'aria-label': `${tr('Open session')}: ${title}`,
+            title: tr('Open session'),
+            onClick: onOpen,
+          }, title),
+          h('button', {
+            type: 'button',
+            style: cardCloseStyle,
+            'aria-label': tr('Dismiss'),
+            title: tr('Dismiss'),
+            onClick: onDismiss,
+          }, '×')),
+        h('div', { style: { ...cardKindStyle, color: CARD_KIND_COLORS[card.kind] ?? 'var(--dsw-alias-label-secondary)' } }, cardKindLabel(card.kind)),
+        detail !== 'minimal' && card.hint !== '' ? h('div', { style: cardHintStyle }, card.hint) : null,
+        detail === 'detailed'
+          ? h('button', {
+            type: 'button',
+            style: cardExpandButtonStyle,
+            'aria-expanded': expanded === true ? 'true' : 'false',
+            onClick: onToggleExpand,
+          }, tr(expanded === true ? 'Collapse' : 'Expand'))
+          : null,
+        detail === 'detailed' && expanded === true
+          ? h('div', { style: cardExpandedStyle, onClick: (event) => event.stopPropagation() }, cardExpandText(card))
+          : null);
+    }
+
+    function MergedCard({ cards, detail, onOpen, onDismiss }) {
+      const counts = {};
+      for (const card of cards) counts[card.kind] = (counts[card.kind] ?? 0) + 1;
+      const summary = Object.keys(counts)
+        .map((kind) => `${cardKindLabel(kind)} · ${counts[kind]}`)
+        .join('\n');
+      return h('div', { style: alertCardStyle, 'data-sound-alerts-card': 'merged' },
+        h('div', { style: cardHeadStyle },
+          h('span', { style: { ...cardGlyphStyle, background: 'var(--dsw-alias-brand-primary)' } }, String(cards.length)),
+          h('span', { style: { ...cardTitleButtonStyle, overflow: 'hidden' } }, tr('Waiting for you')),
+          h('button', {
+            type: 'button',
+            style: cardCloseStyle,
+            'aria-label': tr('Dismiss'),
+            title: tr('Dismiss'),
+            onClick: onDismiss,
+          }, '×')),
+        h('div', { style: cardHintStyle }, summary));
+    }
+
+    /**
+     * The frame-wide card stack. It only reads the store; every decision about
+     * *when* a card exists lives in the card engine, so this component cannot
+     * affect the chimes.
+     */
+    function CardHost({ store, openSession }) {
+      const [revision, setRevision] = React.useState(0);
+      const [expanded, setExpanded] = React.useState(null);
+      React.useEffect(() => subscribeSettings(() => setRevision((value) => value + 1)), []);
+      const cards = typeof React.useSyncExternalStore === 'function'
+        ? React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+        : store.getSnapshot();
+      if (!settings.cards || cards.length === 0) return null;
+      const detail = settings.cardDetail;
+      const stack = settings.cardStack;
+      const open = (sessionId) => {
+        store.dismissSession(sessionId);
+        openSession?.(sessionId);
+      };
+      const dismiss = (sessionId, kind) => store.dismiss(sessionId, kind);
+      if (stack === 'merged') {
+        return h('div', { style: cardLayerStyle, role: 'region', 'aria-label': tr('Session alerts'), 'data-sound-alerts-cards': 'merged' },
+          h(MergedCard, {
+            cards,
+            detail,
+            onOpen: () => open(cards[cards.length - 1]?.sessionId),
+            onDismiss: () => store.clear(),
+          }));
+      }
+      const visible = stack === 'latest' ? cards.slice(-1) : cards.slice(-CARD_MAX_VISIBLE);
+      const overflow = cards.length - visible.length;
+      return h('div', { style: cardLayerStyle, role: 'region', 'aria-label': tr('Session alerts'), 'data-sound-alerts-cards': String(cards.length) },
+        visible.map((card) => h(AlertCard, {
+          key: card.id,
+          card,
+          detail,
+          expanded: expanded === card.id,
+          onToggleExpand: () => setExpanded(expanded === card.id ? null : card.id),
+          onOpen: () => open(card.sessionId),
+          onDismiss: () => dismiss(card.sessionId, card.kind),
+        })),
+        overflow > 0
+          ? h('div', { style: { ...cardPillStyle, color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, `+${overflow}`)
+          : null);
+    }
+
+    /* ------------------------- settings page and rows ----------------------- */
+
+    const pageStyle = {
+      display: 'flex',
+      flexDirection: 'column',
+      gap: 18,
+      width: '100%',
+      maxWidth: 640,
+    };
+    const pageTitleStyle = { margin: 0, fontSize: 16, lineHeight: '22px', fontWeight: 600, color: 'var(--dsw-alias-label-primary)' };
+    const pageLeadStyle = { margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-secondary)' };
+    const groupStyle = {
+      display: 'flex',
+      flexDirection: 'column',
+      gap: 2,
+      borderTop: '1px solid var(--dsw-alias-border-l1)',
+      paddingTop: 10,
+    };
+    const groupTitleStyle = {
+      margin: '2px 0 0',
+      fontSize: 12,
+      lineHeight: '18px',
+      fontWeight: 600,
+      color: 'var(--dsw-alias-label-secondary)',
+    };
+
+    function CardToggleRow() {
+      const [enabled, setEnabled] = React.useState(() => settings.cards !== false);
+      React.useEffect(() => subscribeSettings(() => setEnabled(settings.cards !== false)), []);
+      const label = tr('On-screen cards');
+      return h('div', { style: rowStyle, 'data-sound-alerts-setting': 'cards' },
+        h('div', { style: labelColumnStyle },
+          h('span', { style: titleStyle }, label),
+          h('span', { style: descriptionStyle }, tr('Show a card in the corner when another Session needs you. Completion cards shrink to a pill after four seconds.')),
+        ),
+        h(SoundSwitch, {
+          enabled,
+          label,
+          onToggle: () => updateSettings({ cards: settings.cards === false }),
+        }));
+    }
+
+    function CardDetailRow() {
+      const [detail, setDetail] = React.useState(() => settings.cardDetail);
+      React.useEffect(() => subscribeSettings(() => setDetail(settings.cardDetail)), []);
+      const label = tr('Card detail');
+      const options = Object.freeze([
+        Object.freeze({ value: 'minimal', key: 'Minimal' }),
+        Object.freeze({ value: 'medium', key: 'Medium' }),
+        Object.freeze({ value: 'detailed', key: 'Detailed' }),
+      ]);
+      return h('div', { style: rowStyle, 'data-sound-alerts-setting': 'card-detail' },
+        h('div', { style: labelColumnStyle }, h('span', { style: titleStyle }, label)),
+        h('select', {
+          value: detail,
+          'aria-label': label,
+          style: selectStyle,
+          onChange: (event) => {
+            const value = CARD_DETAILS.includes(event.target.value) ? event.target.value : 'medium';
+            updateSettings({ cardDetail: value });
+          },
+        }, options.map((option) => h('option', { key: option.value, value: option.value }, tr(option.key)))));
+    }
+
+    function CardStackRow() {
+      const [stack, setStack] = React.useState(() => settings.cardStack);
+      React.useEffect(() => subscribeSettings(() => setStack(settings.cardStack)), []);
+      const label = tr('Several waiting Sessions');
+      const options = Object.freeze([
+        Object.freeze({ value: 'each', key: 'One card per Session' }),
+        Object.freeze({ value: 'merged', key: 'One combined card' }),
+        Object.freeze({ value: 'latest', key: 'Only the newest' }),
+      ]);
+      return h('div', { style: rowStyle, 'data-sound-alerts-setting': 'card-stack' },
+        h('div', { style: labelColumnStyle }, h('span', { style: titleStyle }, label)),
+        h('select', {
+          value: stack,
+          'aria-label': label,
+          style: selectStyle,
+          onChange: (event) => {
+            const value = CARD_STACKS.includes(event.target.value) ? event.target.value : 'each';
+            updateSettings({ cardStack: value });
+          },
+        }, options.map((option) => h('option', { key: option.value, value: option.value }, tr(option.key)))));
+    }
+
+    /**
+     * The whole feature on one settings page: sound on the first group, cards on
+     * the second. The two groups only share the preference store, so the two
+     * halves stay decoupled.
+     */
+    function SettingsPage() {
+      return h('div', { style: pageStyle, 'data-sound-alerts-page': '1' },
+        h('h2', { style: pageTitleStyle }, tr('Sound alerts')),
+        h('p', { style: pageLeadStyle }, tr('Chimes and cards for Sessions that need you.')),
+        h('div', { style: groupStyle },
+          h('h3', { style: groupTitleStyle }, tr('Sound')),
+          h(MuteRow),
+          CHIME_ROWS.map((row) => h(ChimeRow, { key: row.id, ...row })),
+          h(DoneRow)),
+        h('div', { style: groupStyle },
+          h('h3', { style: groupTitleStyle }, tr('Cards')),
+          h(CardToggleRow),
+          h(CardDetailRow),
+          h(CardStackRow)));
+    }
+
     /* --------------------------------- apply -------------------------------- */
 
     function apply(ctx) {
@@ -934,6 +1654,45 @@ window.__ModuleLoader__.load({
       ctx.effect(() => primeAudioOnGesture(), 'sound-alerts: audio unlock');
       ctx.effect(() => startStatusEngine(ctx), 'sound-alerts: session status listener');
 
+      const workspace = runtimeService(ctx, 'uiWorkspace');
+      const openSession = (sessionId) => {
+        try {
+          cardStore?.dismissSession(sessionId);
+        } catch (error) {
+          console.warn('[sound-alerts] could not dismiss the card', error);
+        }
+        try {
+          workspace?.openSession?.(sessionId);
+        } catch (error) {
+          console.warn('[sound-alerts] could not open the session', error);
+        }
+      };
+
+      /*
+       * The card engine is a separate module from the chime engine: it owns its
+       * store, its timer and its snapshot diff, reads the chime settings but
+       * never writes them, and every failure is contained so that it cannot
+       * break the sound.
+       */
+      ctx.effect(() => {
+        const store = createCardStore({});
+        cardStore = store;
+        const dispose = startCardEngine(ctx, store);
+        return () => {
+          try {
+            dispose?.();
+          } catch {
+            /* already disposed */
+          }
+          try {
+            store.dispose();
+          } catch {
+            /* already disposed */
+          }
+          if (cardStore === store) cardStore = null;
+        };
+      }, 'sound-alerts: on-screen card engine');
+
       const slots = ctx.slots;
       if (slots && typeof slots.inject === 'function' && typeof slots.register === 'function') {
         ctx.effect(() => slots.inject('conversation.session.header.utilities', () => slots.register({
@@ -942,23 +1701,17 @@ window.__ModuleLoader__.load({
           order: 30,
           label: () => tr('Sound alerts'),
         }, SoundToggle)), 'sound-alerts: header toggle');
-        ctx.effect(() => slots.inject('settings.general.item', () => slots.register({
-          name: 'settings.general.item',
-          id: 'sound-alerts-mute',
-          order: 25,
-        }, MuteRow)), 'sound-alerts: general settings mute row');
-        for (const row of CHIME_ROWS) {
-          ctx.effect(() => slots.inject('settings.general.item', () => slots.register({
-            name: 'settings.general.item',
-            id: row.id,
-            order: row.order,
-          }, (props) => h(ChimeRow, { ...row, ...props }))), `sound-alerts: general settings ${row.settingId} chime row`);
-        }
-        ctx.effect(() => slots.inject('settings.general.item', () => slots.register({
-          name: 'settings.general.item',
-          id: 'sound-alerts-completion',
-          order: 29,
-        }, DoneRow)), 'sound-alerts: general settings completion row');
+        ctx.effect(() => slots.inject('shell.overlay', () => slots.register({
+          name: 'shell.overlay',
+          id: 'sound-alerts-cards',
+          order: 40,
+        }, () => (cardStore ? h(CardHost, { store: cardStore, openSession }) : null))), 'sound-alerts: card layer');
+        ctx.effect(() => slots.inject('settings.section', () => slots.register({
+          name: 'settings.section',
+          id: 'sound-alerts',
+          order: 22,
+          label: () => tr('Sound alerts'),
+        }, SettingsPage)), 'sound-alerts: settings page');
       }
     }
 
@@ -980,11 +1733,22 @@ window.__ModuleLoader__.load({
         play: (kind, sessionId) => playAlert(kind, sessionId),
         playConfirm: () => playConfirm(),
         collectAlerts,
+        setCards: (cards) => updateSettings({ cards: cards !== false }),
+        setCardDetail: (detail) => updateSettings({ cardDetail: detail }),
+        setCardStack: (stack) => updateSettings({ cardStack: stack }),
+        cards: () => (cardStore ? cardStore.getSnapshot() : []),
+        clearCards: () => cardStore?.clear(),
+        createCardStore,
+        collectCards,
+        mainSessionIdOf,
+        pendingLines,
+        cardHint,
+        startCardEngine,
       };
     }
 
     return {
-      inject: ['slots', 'locale', 'uiSession', 'uiSession.sessionStatus', 'sessions'],
+      inject: ['slots', 'locale', 'uiSession', 'uiSession.sessionStatus', 'sessions', 'uiWorkspace'],
       apply,
     };
   },

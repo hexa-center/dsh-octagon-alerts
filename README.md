@@ -7,10 +7,10 @@ Session changes what it needs from you:
 - **needs approval** (permission for a tool call) — three even knocks
 - **finished its turn** — a softer descending pair. By default it only plays
   when you are not looking at that Session (window in the background or another
-  Session selected); Settings → General → Completion chime can switch it to
-  every turn
+  Session selected); Settings → Sound alerts → When completion chimes can
+  switch it to every turn
 
-Each moment picks its own chime: Settings → General has one picker per alert
+Each moment picks its own chime: Settings → Sound alerts has one picker per alert
 kind, offering eight synthesized presets (Knock, Bell, Soft descent, Arpeggio,
 Drop, Deep, Marimba, Pulse) with a **Preview** button and a **Volume** slider per
 row (0–200%, where 100% is the default and 200% doubles it). The same preset can
@@ -18,12 +18,36 @@ be shared across the three moments or all three can differ, and each moment can
 be quieter or louder than the others.
 
 A speaker toggle sits in the Session header utilities, beside the other header
-actions. It mutes every Session at once (the preference is stored in
-`localStorage` under `dsh:sound-alerts:settings:v1` and survives reloads);
-unmuting plays one confirmation note. Five rows in Settings → General mirror the
-preferences: a mute switch, the three chime rows (preset, volume, preview) and
-the completion-chime timing. Subagent Sessions stay silent, and at most one
-chime plays per status change (approval > question > completion).
+actions. It mutes every Session at once; unmuting plays one confirmation note.
+Everything else lives on its own settings page (Settings → Sound alerts): the
+mute switch, the three chime rows (preset, volume, preview), the completion
+timing, and the on-screen cards.
+
+## On-screen cards
+
+When a Session that is **not** the one you are reading asks for something, a
+card appears in the top-right corner of the window, next to the chime:
+
+- it names the Session and why it is waiting (approval, choice, or finished);
+- the title is a button — clicking it opens that Session and retires the card;
+- a finished-turn card stays whole for four seconds, then shrinks to a small
+  pill so it does not cover the conversation you moved on to;
+- opening that Session by any route (a card, the session tree, a shortcut)
+  retires its card, and the Session you are currently reading never gets one.
+
+Card detail is configurable — *minimal* (title and reason), *medium* (plus the
+first pending line and the time) or *detailed* (plus an expander with the
+read-only request text). With several Sessions waiting you can show one card per
+Session (up to three), merge them into one, or keep only the newest. The
+expanded text is read-only on purpose: the interactive question form belongs to
+the core question UI, so the card only points at it instead of re-implementing
+the answer flow.
+
+The cards and the chimes are separate modules: turning cards off never changes a
+chime, muting never hides a card, and a failing card cannot stop the sound. The
+preferences are stored in `localStorage` under `dsh:sound-alerts:settings:v1`
+and survive reloads. Subagent Sessions stay silent (no chime, no card), and at
+most one chime plays per status change (approval > question > completion).
 
 ## Requirements
 

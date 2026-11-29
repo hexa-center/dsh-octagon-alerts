@@ -113,24 +113,25 @@ const hook = globalThis.__dshSoundAlertsTest;
 assert.ok(hook, 'the test hook is exposed only under the test flag');
 assert.deepEqual(
   [...plugin.inject].sort(),
-  ['locale', 'sessions', 'slots', 'uiSession', 'uiSession.sessionStatus'],
-  'the client half declares the Session services it reads, including the status table',
+  ['locale', 'sessions', 'slots', 'uiSession', 'uiSession.sessionStatus', 'uiWorkspace'],
+  'the client half declares the Session services it reads, including the status table and the navigator',
 );
 
 /* -------------------------------- harness ---------------------------------- */
 
 function makeHarness({ legacyGet = false } = {}) {
-  let listener = null;
+  const listeners = new Set();
   let snapshot = new Map();
   const byId = {};
   const registered = [];
+  const opened = [];
   const uiSession = {
     sessionStatus: {
       getSnapshot: () => snapshot,
       subscribe(fn) {
-        listener = fn;
+        listeners.add(fn);
         return () => {
-          if (listener === fn) listener = null;
+          listeners.delete(fn);
         };
       },
     },
@@ -138,6 +139,7 @@ function makeHarness({ legacyGet = false } = {}) {
   const services = {
     locale: { register: () => () => {}, bind: () => (key) => key },
     sessions: { list: { getSnapshot: () => ({ ids: Object.keys(byId), byId, phase: 'ready' }) } },
+    uiWorkspace: { openSession: (sessionId) => opened.push(sessionId) },
     uiSession,
   };
   const effects = [];
@@ -160,15 +162,16 @@ function makeHarness({ legacyGet = false } = {}) {
   return {
     ctx,
     registered,
+    opened,
     setById(id, summary) {
       byId[id] = summary;
     },
     publish(next) {
       snapshot = next;
-      listener?.();
+      for (const fn of [...listeners]) fn();
     },
     get listening() {
-      return typeof listener === 'function';
+      return listeners.size > 0;
     },
     dispose() {
       for (const dispose of effects.splice(0)) {
@@ -208,6 +211,59 @@ function applyFresh() {
   hook.resetGuard();
   plugin.apply(harness.ctx);
   return harness;
+}
+
+/* ------------------------------ tree helpers ------------------------------- */
+
+/** Render every function component in a fake element tree, once (arrays flattened). */
+function expand(node) {
+  if (Array.isArray(node)) return node.map(expand).flat();
+  if (!node || typeof node !== 'object') return node;
+  if (typeof node.type === 'function') return expand(node.type(node.props ?? {}));
+  return { ...node, children: (node.children ?? []).flatMap(expand) };
+}
+
+/** Depth-first search for the first node whose props carry `attr` (optionally `= value`). */
+function findNode(node, attr, value) {
+  if (!node || typeof node !== 'object') return null;
+  if (node.props && Object.prototype.hasOwnProperty.call(node.props, attr)) {
+    if (value === undefined || node.props[attr] === value) return node;
+  }
+  for (const child of node.children ?? []) {
+    const found = findNode(child, attr, value);
+    if (found) return found;
+  }
+  return null;
+}
+
+function findAll(node, attr, value) {
+  const found = [];
+  const visit = (current) => {
+    if (!current || typeof current !== 'object') return;
+    if (current.props && Object.prototype.hasOwnProperty.call(current.props, attr)) {
+      if (value === undefined || current.props[attr] === value) found.push(current);
+    }
+    for (const child of current.children ?? []) visit(child);
+  };
+  visit(node);
+  return found;
+}
+
+/** Apply the plugin and render its settings page. */
+function renderPage() {
+  const harness = applyFresh();
+  const entry = harness.registered.find((item) => item.entry.id === 'sound-alerts');
+  assert.ok(entry, 'the settings page is registered');
+  assert.equal(entry.entry.name, 'settings.section');
+  return { harness, entry, tree: expand(entry.component({ close() {} })) };
+}
+
+/** Apply the plugin and render its card layer. */
+function renderCards(harness) {
+  const entry = harness.registered.find((item) => item.entry.id === 'sound-alerts-cards');
+  assert.ok(entry, 'the card layer is registered');
+  assert.equal(entry.entry.name, 'shell.overlay');
+  return entry.component({});
 }
 
 /* ---------------------------------- tests ---------------------------------- */
@@ -435,40 +491,28 @@ test('the header toggle exposes switch semantics and unmutes with feedback', () 
   harness.dispose();
 });
 
-test('General settings rows expose the mute switch, one chime picker per kind, and the completion choice', () => {
-  const harness = applyFresh();
-  const row = (id) => harness.registered.find((item) => item.entry.id === id);
-  const muteRow = row('sound-alerts-mute');
-  const choiceRow = row('sound-alerts-choice-chime');
-  const approvalRow = row('sound-alerts-approval-chime');
-  const doneChimeRow = row('sound-alerts-done-chime');
-  const doneRow = row('sound-alerts-completion');
-  for (const [name, entry] of Object.entries({ muteRow, choiceRow, approvalRow, doneChimeRow, doneRow })) {
-    assert.ok(entry, `${name} registered into settings.general.item`);
+test('the settings page groups the sound rows and the card rows', () => {
+  const { harness, tree } = renderPage();
+  assert.equal(tree.props['data-sound-alerts-page'], '1', 'the page owns its root element');
+  const setting = (id) => findNode(tree, 'data-sound-alerts-setting', id);
+  for (const id of ['mute', 'choice', 'approval', 'completion-chime', 'done', 'cards', 'card-detail', 'card-stack']) {
+    assert.ok(setting(id), `the ${id} row is on the page`);
   }
-  assert.deepEqual(
-    [muteRow, choiceRow, approvalRow, doneChimeRow, doneRow].map((item) => item.entry.order),
-    [25, 26, 27, 28, 29],
-    'the rows are ordered mute → choice → approval → completion chime → completion timing',
-  );
+  assert.equal(findNode(tree, 'settings.general.item'), null, 'the rows left the crowded General page');
 
   hook.setMuted(false);
   hook.setDoneMode('away');
-  const mute = muteRow.component();
-  assert.equal(mute.props['data-sound-alerts-setting'], 'mute');
-  const [labelColumn, soundSwitch] = mute.children;
+  const mute = setting('mute');
+  const [labelColumn, switchNode] = mute.children;
   assert.equal(labelColumn.children[0].children[0], 'Sound alerts');
   assert.equal(labelColumn.children[1].children[0], 'Choose which chime plays for a choice, an approval, or a finished turn.');
   assert.equal(labelColumn.children[2].children[0], 'Preview still plays while alerts are muted.');
-  assert.equal(soundSwitch.props.enabled, true);
-  const switchNode = soundSwitch.type(soundSwitch.props);
   assert.equal(switchNode.props.role, 'switch');
   assert.equal(switchNode.props['aria-checked'], 'true');
   switchNode.props.onClick();
   assert.equal(hook.settings().muted, true, 'the settings switch mutes');
 
-  const done = doneRow.component();
-  assert.equal(done.props['data-sound-alerts-setting'], 'done');
+  const done = setting('done');
   assert.equal(
     done.children[0].children[0].children[0],
     'When completion chimes',
@@ -486,6 +530,15 @@ test('General settings rows expose the mute switch, one chime picker per kind, a
   );
   select.props.onChange({ target: { value: 'always' } });
   assert.equal(hook.settings().doneMode, 'always', 'the settings select writes the completion preference');
+
+  const cards = setting('cards');
+  const cardsSwitch = cards.children[1];
+  assert.equal(cardsSwitch.props.role, 'switch');
+  assert.equal(cardsSwitch.props['aria-checked'], 'true', 'cards start on');
+  cardsSwitch.props.onClick();
+  assert.equal(hook.settings().cards, false, 'the switch hides the cards');
+  cardsSwitch.props.onClick();
+  assert.equal(hook.settings().cards, true);
   hook.setMuted(false);
   hook.setDoneMode('away');
   harness.dispose();
@@ -603,13 +656,9 @@ test('the preview button rings the chosen preset even while muted', () => {
 });
 
 test('the chime rows list every preset, write the choice, and preview the current one', () => {
-  const harness = applyFresh();
-  const entry = harness.registered.find((item) => item.entry.id === 'sound-alerts-approval-chime');
-  assert.ok(entry, 'the approval chime row registered');
-  const wrapper = entry.component(entry.entry);
-  assert.equal(wrapper.type.name, 'ChimeRow', 'the slot renders the shared chime row component');
-  const node = wrapper.type(wrapper.props);
-  assert.equal(node.props['data-sound-alerts-setting'], 'approval');
+  const { harness, tree } = renderPage();
+  const node = findNode(tree, 'data-sound-alerts-setting', 'approval');
+  assert.ok(node, 'the approval chime row is on the page');
   const [labelColumn, controls] = node.children;
   assert.equal(labelColumn.children[0].children[0], 'Approval chime');
   assert.equal(labelColumn.children[1].children[0], 'When a Session asks for permission to run a tool.');
@@ -737,14 +786,167 @@ test('a stored volume outside the range is clamped on load', () => {
 });
 
 test('a zero volume disables that row preview and explains why', () => {
-  const harness = applyFresh();
+  const { harness, entry } = renderPage();
   hook.setVolume('done', 0);
-  const entry = harness.registered.find((item) => item.entry.id === 'sound-alerts-done-chime');
-  const wrapper = entry.component(entry.entry);
-  const node = wrapper.type(wrapper.props);
+  const tree = expand(entry.component({ close() {} }));
+  const node = findNode(tree, 'data-sound-alerts-setting', 'completion-chime');
   const [, , preview] = node.children[1].children;
   assert.equal(preview.props.disabled, true, 'a silent volume cannot be previewed');
   assert.equal(preview.props.title, 'Silent at 0% volume.');
   hook.setVolume('done', 1);
+  harness.dispose();
+});
+
+/* ---------------------------------- cards ---------------------------------- */
+
+function pendingApproval(patch = {}) {
+  return status({
+    running: true,
+    pendingInteraction: {
+      kind: 'approval',
+      key: 'approval:1',
+      toolName: 'bash',
+      reason: 'Run the test suite',
+      displayReason: 'Run the test suite',
+      ...patch,
+    },
+  });
+}
+
+test('a card appears for a Session you are not looking at', () => {
+  const harness = applyFresh();
+  harness.setById('s1', { id: 's1', displayTitle: 'Fix the build', retainedBy: {} });
+  harness.publish(new Map([['s1', pendingApproval()]]));
+  const cards = hook.cards();
+  assert.equal(cards.length, 1, 'one card for the one waiting Session');
+  assert.equal(cards[0].kind, 'approval');
+  assert.equal(cards[0].title, 'Fix the build', 'the card is titled with the Session title');
+  assert.equal(cards[0].hint, 'bash', 'the first pending line is the hint');
+  assert.equal(cards[0].phase, 'full');
+  harness.dispose();
+});
+
+test('the Session in the main view never gets a card', () => {
+  const harness = applyFresh();
+  harness.setById('s1', { id: 's1', displayTitle: 'Here', retainedBy: { mainView: 1 } });
+  harness.publish(new Map([['s1', pendingApproval()]]));
+  assert.deepEqual(hook.cards(), [], 'the Session you are reading alerts by sound only');
+  harness.dispose();
+});
+
+test('a question gets its own card and a subagent never does', () => {
+  const harness = applyFresh();
+  harness.setById('q1', { id: 'q1', displayTitle: 'Pick a plan', retainedBy: {} });
+  harness.setById('sub1', { id: 'sub1', displayTitle: 'Helper', retainedBy: {}, origin: 'subagent' });
+  harness.publish(new Map([
+    ['q1', status({ running: true, pendingInteraction: { kind: 'question', key: 'question:1', question: 'Which plan?' } })],
+    ['sub1', pendingApproval()],
+  ]));
+  const cards = hook.cards();
+  assert.equal(cards.length, 1, 'the subagent stays silent');
+  assert.equal(cards[0].kind, 'question');
+  assert.equal(cards[0].hint, 'Which plan?');
+  harness.dispose();
+});
+
+test('a finished turn shows a full card that shrinks to a pill after four seconds', () => {
+  const timers = [];
+  const store = hook.createCardStore({
+    setTimeout: (fn, ms) => {
+      timers.push({ fn, ms });
+      return timers.length;
+    },
+    clearTimeout: () => {},
+  });
+  store.add([{ sessionId: 's1', kind: 'done', title: 'Build' }]);
+  assert.equal(store.getSnapshot()[0].phase, 'full', 'the completion card starts whole');
+  assert.equal(timers.at(-1).ms, 4000, 'it shrinks after four seconds');
+  timers.at(-1).fn();
+  assert.equal(store.getSnapshot()[0].phase, 'compact', 'then it becomes a pill');
+  store.dispose();
+});
+
+test('opening that Session by any route retires its cards', () => {
+  const harness = applyFresh();
+  harness.setById('s2', { id: 's2', displayTitle: 'Other', retainedBy: {} });
+  harness.publish(new Map([['s2', pendingApproval()]]));
+  assert.equal(hook.cards().length, 1);
+  harness.setById('s2', { id: 's2', displayTitle: 'Other', retainedBy: { mainView: 1 } });
+  harness.publish(new Map([['s2', pendingApproval()]]));
+  assert.deepEqual(hook.cards(), [], 'selecting the Session in the tree clears its card too');
+  harness.dispose();
+});
+
+test('the card title opens the Session and dismisses the card', () => {
+  const harness = applyFresh();
+  harness.setById('s1', { id: 's1', displayTitle: 'Fix the build', retainedBy: {} });
+  harness.publish(new Map([['s1', pendingApproval()]]));
+  const tree = expand(renderCards(harness));
+  const title = findNode(tree, 'aria-label', 'Open session: Fix the build');
+  assert.ok(title, 'the card title is a button');
+  title.props.onClick();
+  assert.deepEqual(harness.opened, ['s1'], 'the click navigates');
+  assert.deepEqual(hook.cards(), [], 'and retires the card');
+  harness.dispose();
+});
+
+test('the detail level decides how much a card shows', () => {
+  const harness = applyFresh();
+  harness.setById('s1', { id: 's1', displayTitle: 'Fix the build', retainedBy: {} });
+  harness.publish(new Map([['s1', pendingApproval()]]));
+
+  hook.setCardDetail('minimal');
+  let card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'approval');
+  assert.deepEqual(card.children.filter(Boolean).length, 2, 'the minimal card is the head and the kind line only');
+  assert.equal(findNode(card, 'aria-expanded'), null, 'nothing to expand');
+
+  hook.setCardDetail('detailed');
+  card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'approval');
+  assert.deepEqual(card.children.filter(Boolean).length, 4, 'the detailed card adds the hint and the expander');
+  const expander = findNode(card, 'aria-expanded');
+  assert.equal(expander.children[0], 'Expand');
+  assert.equal(expander.props['aria-expanded'], 'false');
+  hook.setCardDetail('medium');
+  harness.dispose();
+});
+
+test('turning the cards off leaves the chimes untouched', () => {
+  const harness = applyFresh();
+  hook.resetGuard();
+  hook.setCards(false);
+  assert.equal(expand(renderCards(harness)), null, 'the layer renders nothing while cards are off');
+  const before = startedCount();
+  hook.play('question', 'decoupled');
+  assert.ok(startedCount() > before, 'the chime still plays with the cards off');
+
+  hook.setCards(true);
+  hook.setMuted(true);
+  harness.setById('s1', { id: 's1', displayTitle: 'Muted but visible', retainedBy: {} });
+  harness.publish(new Map([['s1', pendingApproval()]]));
+  assert.equal(hook.cards().length, 1, 'muting the sound does not mute the cards');
+
+  hook.setMuted(false);
+  harness.dispose();
+});
+
+test('a broken card store cannot stop the chimes', () => {
+  const harness = applyFresh();
+  hook.resetGuard();
+  const broken = {
+    getSnapshot: () => [],
+    subscribe: () => () => {},
+    add() {
+      throw new Error('boom');
+    },
+    dismissSession() {},
+    clear() {},
+    dispose() {},
+  };
+  const detach = hook.startCardEngine(harness.ctx, broken);
+  harness.setById('s1', { id: 's1', displayTitle: 'Boom', retainedBy: {} });
+  const before = startedCount();
+  assert.doesNotThrow(() => harness.publish(new Map([['s1', pendingApproval()]])));
+  assert.ok(startedCount() > before, 'the approval chime still plays when the cards explode');
+  detach();
   harness.dispose();
 });

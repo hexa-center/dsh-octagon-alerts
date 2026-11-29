@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" role="img">
-  <rect width="640" height="300" rx="24" fill="#f6f7fb"/>
-  <rect x="1" y="1" width="638" height="298" rx="23" fill="none" stroke="#e6e8f0"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="380" viewBox="0 0 640 380" role="img">
+  <rect width="640" height="380" rx="24" fill="#f6f7fb"/>
+  <rect x="1" y="1" width="638" height="378" rx="23" fill="none" stroke="#e6e8f0"/>
 
   <!-- question: speech bubble, rising bars -->
   <g>
@@ -57,5 +57,25 @@
     <path d="M275 240a11 11 0 0 1 0 20" fill="none" stroke="#3d414c" stroke-width="2.4" stroke-linecap="round"/>
     <rect x="356" y="240" width="38" height="20" rx="10" fill="#12a06a"/>
     <circle cx="384" cy="250" r="7" fill="#ffffff"/>
+  </g>
+
+  <!-- corner card for a waiting Session, and the shrunken completion pill -->
+  <g>
+    <rect x="424" y="232" width="184" height="118" rx="10" fill="#ffffff" stroke="#e6e8f0"/>
+    <circle cx="440" cy="248" r="7" fill="#f5a623"/>
+    <path d="M440 244v5" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
+    <circle cx="440" cy="253" r="1.2" fill="#ffffff"/>
+    <rect x="454" y="244" width="94" height="8" rx="4" fill="#d8dbe4"/>
+    <path d="M592 244l6 6M598 244l-6 6" stroke="#b6bac6" stroke-width="1.8" stroke-linecap="round"/>
+    <rect x="432" y="264" width="58" height="8" rx="4" fill="#f5a623" opacity="0.85"/>
+    <rect x="432" y="280" width="162" height="6" rx="3" fill="#e2e5ee"/>
+    <rect x="432" y="292" width="128" height="6" rx="3" fill="#e2e5ee"/>
+    <rect x="432" y="314" width="58" height="20" rx="8" fill="#f2f4f9" stroke="#e2e5ee"/>
+    <rect x="446" y="321" width="30" height="6" rx="3" fill="#7a5af8"/>
+    <rect x="500" y="314" width="42" height="20" rx="8" fill="#f2f4f9" stroke="#e2e5ee"/>
+    <rect x="510" y="321" width="22" height="6" rx="3" fill="#b6bac6"/>
+    <rect x="556" y="236" width="60" height="20" rx="10" fill="#ffffff" stroke="#e2e5ee"/>
+    <circle cx="566" cy="246" r="5" fill="#d8dbe4"/>
+    <rect x="576" y="243" width="32" height="6" rx="3" fill="#d8dbe4"/>
   </g>
 </svg>
