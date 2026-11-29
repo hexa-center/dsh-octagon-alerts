@@ -153,7 +153,11 @@ function makeHarness({ legacyGet = false } = {}) {
         dictionaries.set(locale, { ...(dictionaries.get(locale) ?? {}), ...dictionary });
         return () => {};
       },
-      bind: () => (key) => dictionaries.get(activeLocale)?.[key] ?? key,
+      bind: () => (key, params) => {
+        const template = dictionaries.get(activeLocale)?.[key] ?? key;
+        if (!params) return template;
+        return template.replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match));
+      },
     },
     sessions: { list: { getSnapshot: () => ({ ids: Object.keys(byId), byId, phase: 'ready' }) } },
     uiWorkspace: { openSession: (sessionId) => opened.push(sessionId) },
@@ -897,6 +901,40 @@ test('a finished turn shows a full card that shrinks to a pill after four second
   store.dispose();
 });
 
+test('one Session shows one card, and a newer alert replaces it', () => {
+  const store = hook.createCardStore({ setTimeout: () => 1, clearTimeout: () => {} });
+  store.add([{ sessionId: 's1', kind: 'approval', title: 'A', hint: 'write', pendingKey: 'approval:1' }]);
+  store.add([{ sessionId: 's1', kind: 'question', title: 'A', hint: 'Pick', pendingKey: 'question:1' }]);
+  const cards = store.getSnapshot();
+  assert.equal(cards.length, 1, 'the second alert reuses the first card');
+  assert.equal(cards[0].kind, 'question');
+  assert.equal(cards[0].hint, 'Pick');
+
+  store.add([{ sessionId: 's2', kind: 'approval', title: 'B', pendingKey: 'approval:2' }]);
+  assert.equal(store.getSnapshot().length, 2, 'another Session still gets its own card');
+  store.dispose();
+});
+
+test('a replacing card cancels the shrink waiting for the old one', () => {
+  const timers = [];
+  const store = hook.createCardStore({
+    setTimeout: (fn, ms) => {
+      timers.push({ fn, ms, cancelled: false });
+      return timers.length;
+    },
+    clearTimeout: (handle) => {
+      const timer = timers[handle - 1];
+      if (timer) timer.cancelled = true;
+    },
+  });
+  store.add([{ sessionId: 's1', kind: 'done', title: 'A' }]);
+  store.add([{ sessionId: 's1', kind: 'approval', title: 'A', hint: 'write', pendingKey: 'approval:9' }]);
+  timers[0].fn();
+  assert.equal(store.getSnapshot()[0].phase, 'full', 'the replaced completion card never shrinks');
+  assert.equal(timers[0].cancelled, true, 'its timer is cancelled');
+  store.dispose();
+});
+
 test('opening that Session by any route retires its cards', () => {
   const harness = applyFresh();
   harness.setById('s2', { id: 's2', displayTitle: 'Other', retainedBy: {} });
@@ -1023,11 +1061,172 @@ test('only the completion card counts down', () => {
   harness.dispose();
 });
 
+test('a timed question keeps the framework countdown on its card', () => {
+  const pending = {
+    kind: 'question',
+    key: 'question:21',
+    questions: [],
+    snapshot: () => ({ channel: 'waterfall', closed: false, countdown: { remainingMs: 45000, running: true } }),
+  };
+  const cards = hook.collectCards(new Map(), new Map([['s1', status({ running: true, pendingInteraction: pending })]]));
+  assert.equal(cards[0].countdown.totalMs, 45000, 'the first sighting is the full width');
+  assert.equal(cards[0].countdown.running, true);
+  assert.ok(cards[0].countdown.until > Date.now());
+
+  const blocking = {
+    kind: 'question',
+    key: 'question:22',
+    questions: [],
+    snapshot: () => ({ channel: 'waterfall', closed: false }),
+  };
+  const plain = hook.collectCards(new Map(), new Map([['s1', status({ running: true, pendingInteraction: blocking })]]));
+  assert.equal(plain[0].countdown, null, 'a blocking question has no clock');
+
+  const approval = {
+    kind: 'approval',
+    key: 'approval:22',
+    toolName: 'write',
+    answerable: true,
+    answer() {},
+    snapshot: () => ({ countdown: { remainingMs: 1000, running: true } }),
+  };
+  const approved = hook.collectCards(new Map(), new Map([['s1', status({ running: true, pendingInteraction: approval })]]));
+  assert.equal(approved[0].countdown, null, 'approvals never carry a deadline');
+});
+
+test('a deadline card drains its ring and prints the seconds', () => {
+  const harness = applyFresh();
+  const now = Date.now();
+  const card = expand(hook.renderCard({
+    id: 's1:question', sessionId: 's1', kind: 'question', title: 'Pick', hint: '', lines: [], phase: 'full', at: 0,
+    countdown: { totalMs: 60000, until: now + 30000, running: true },
+  }, 'medium'));
+  const ring = findNode(card, 'data-sound-alerts-ring', 'deadline');
+  assert.ok(ring, 'the deadline ring is drawn');
+  const percent = Number.parseFloat(ring.props.style['--sound-alerts-countdown']);
+  assert.ok(percent > 48 && percent < 52, `the ring is half full, got ${percent}`);
+  assert.deepEqual([].concat(findNode(card, 'data-sound-alerts-countdown', 'running').children), ['30s left']);
+  harness.dispose();
+});
+
+test('the last ten seconds of a deadline turn amber', () => {
+  const harness = applyFresh();
+  const now = Date.now();
+  const card = expand(hook.renderCard({
+    id: 's1:question', sessionId: 's1', kind: 'question', title: 'Pick', hint: '', lines: [], phase: 'full', at: 0,
+    countdown: { totalMs: 60000, until: now + 5000, running: true },
+  }, 'medium'));
+  const ring = findNode(card, 'data-sound-alerts-ring', 'deadline');
+  assert.match(ring.props.style.background, /--dsw-alias-state-warn-primary/);
+  assert.deepEqual([].concat(findNode(card, 'data-sound-alerts-countdown', 'running').children), ['5s left']);
+  harness.dispose();
+});
+
+test('a frozen deadline says paused instead of counting', () => {
+  const harness = applyFresh();
+  const now = Date.now();
+  const card = expand(hook.renderCard({
+    id: 's1:question', sessionId: 's1', kind: 'question', title: 'Pick', hint: '', lines: [], phase: 'full', at: 0,
+    countdown: { totalMs: 60000, until: now + 20000, running: false },
+  }, 'medium'));
+  assert.deepEqual([].concat(findNode(card, 'data-sound-alerts-countdown', 'paused').children), ['Paused']);
+  const ring = findNode(card, 'data-sound-alerts-ring', 'deadline');
+  assert.ok(ring, 'the ring stays visible while frozen');
+  harness.dispose();
+});
+
+test('the panel row prints the deadline too', () => {
+  const harness = applyFresh();
+  harness.setById('q1', { id: 'q1', displayTitle: 'Pick', retainedBy: {} });
+  harness.publish(new Map([['q1', status({
+    running: true,
+    pendingInteraction: {
+      kind: 'question',
+      key: 'question:31',
+      questions: [],
+      snapshot: () => ({ channel: 'waterfall', closed: false, countdown: { remainingMs: 42000, running: true } }),
+    },
+  })]]));
+  const tree = expand(renderSection(harness));
+  const text = JSON.stringify(tree);
+  assert.match(text, /42s left/);
+  harness.dispose();
+});
+
+test('the clock mirrors the framework and freezes with it', () => {
+  let clock = { remainingMs: 45000, running: true };
+  const pending = { kind: 'question', key: 'question:41', questions: [], snapshot: () => ({ channel: 'waterfall', closed: false, countdown: clock }) };
+  const store = hook.createCardStore({ setTimeout: () => 1, clearTimeout: () => {} });
+  store.add([{ sessionId: 's1', kind: 'question', title: 'Pick', pending, countdown: { totalMs: 45000, until: Date.now() + 45000, running: true } }]);
+
+  const first = store.getSnapshot()[0].countdown;
+  assert.equal(first.totalMs, 45000, 'the first sighting stays the denominator');
+
+  clock = { remainingMs: 20000, running: true };
+  store.refreshClocks();
+  const second = store.getSnapshot()[0].countdown;
+  assert.equal(Math.round((second.until - Date.now()) / 1000), 20, 'the mirror follows the framework, not its own drift');
+
+  clock = { remainingMs: 20000, running: false };
+  store.refreshClocks();
+  const paused = store.getSnapshot()[0].countdown;
+  assert.equal(paused.running, false, 'a frozen clock reports paused');
+
+  clock = undefined;
+  store.refreshClocks();
+  assert.equal(store.getSnapshot()[0].countdown, null, 'a settled deadline drops the clock');
+  store.dispose();
+});
+
+test('a request without a deadline says how long it has waited', () => {
+  const harness = applyFresh();
+  const card = expand(hook.renderCard({
+    id: 's1', sessionId: 's1', kind: 'approval', title: 'A', hint: 'write', lines: [], phase: 'full', at: Date.now() - 12000,
+  }, 'medium'));
+  assert.equal(findNode(card, 'data-sound-alerts-ring', 'deadline'), null, 'no deadline, no ring');
+  assert.deepEqual([].concat(findNode(card, 'data-sound-alerts-elapsed', 'running').children), ['Waiting 12s']);
+  harness.dispose();
+});
+
+test('a completion card shows neither a countdown nor elapsed time', () => {
+  const harness = applyFresh();
+  const card = expand(hook.renderCard({
+    id: 's1', sessionId: 's1', kind: 'done', title: 'A', hint: '', lines: [], phase: 'full', at: Date.now() - 12000,
+  }, 'medium'));
+  assert.equal(findNode(card, 'data-sound-alerts-elapsed', 'running'), null);
+  assert.equal(findNode(card, 'data-sound-alerts-ring', 'countdown') !== null, true, 'the green drain ring stays');
+  harness.dispose();
+});
+
+test('a deadline keeps the countdown instead of elapsed time', () => {
+  const harness = applyFresh();
+  const now = Date.now();
+  const card = expand(hook.renderCard({
+    id: 's1', sessionId: 's1', kind: 'question', title: 'Pick', hint: '', lines: [], phase: 'full', at: now - 12000,
+    countdown: { totalMs: 60000, until: now + 30000, running: true },
+  }, 'medium'));
+  assert.equal(findNode(card, 'data-sound-alerts-elapsed', 'running'), null, 'one clock at a time');
+  assert.deepEqual([].concat(findNode(card, 'data-sound-alerts-countdown', 'running').children), ['30s left']);
+  harness.dispose();
+});
+
+test('the panel row counts the wait when there is no deadline', () => {
+  const harness = applyFresh();
+  harness.setById('a1', { id: 'a1', displayTitle: 'Build', retainedBy: {} });
+  harness.publish(new Map([['a1', pendingApproval()]]));
+  const tree = expand(renderSection(harness));
+  const text = JSON.stringify(tree);
+  assert.match(text, /Waiting 0s/);
+  harness.dispose();
+});
+
 test('the card labels follow the active locale', () => {
   const harness = applyFresh();
   harness.setLocale('zh');
   const card = expand(hook.renderCard({ id: 'z1', sessionId: 's1', kind: 'approval', title: '检查进程', hint: '写入文件', lines: ['write'], phase: 'full', at: 0 }));
-  assert.equal(card.children.filter(Boolean)[1].children[0], '等待授权', 'the kind line is translated');
+  const kindLine = card.children.filter(Boolean)[1];
+  const kindLabel = kindLine.children.find((child) => child && typeof child === 'object' && child.type === 'span');
+  assert.deepEqual([].concat(kindLabel.children), ['等待授权'], 'the kind line is translated');
   assert.equal(findNode(card, 'data-sound-alerts-open', 'approval').children[0], '跳转会话');
   assert.equal(findNode(card, 'data-sound-alerts-open', 'approval').props['aria-label'], '跳转会话: 检查进程');
   harness.dispose();

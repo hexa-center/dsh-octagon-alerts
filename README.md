@@ -42,6 +42,16 @@ card appears in the top-right corner of the window, next to the chime:
   pill so it does not cover the conversation you moved on to. During those four
   seconds a green ring drains along the card's own border, so the countdown is
   the border rather than a bar tucked inside it;
+- a question that carries a deadline shows the time the framework is already
+  counting: `12s left` next to its kind, and a ring that drains with the
+  remaining time (amber over the last ten seconds). The clock freezes while you
+  type in that Session and reads `Paused`; when it runs out the request settles
+  itself and the card leaves;
+- a request that carries no deadline (every blocking question and every
+  approval) still shows how long it has been waiting — `Waiting 42s` beside its
+  kind — so you can tell a fresh request from one you left sitting;
+- one card per Session: if that Session asks again before you answer, the newer
+  alert takes over the same card instead of stacking a second one;
 - opening that Session by any route (a card, the session tree, a shortcut)
   retires its card, and the Session you are currently reading never gets one;
 - while the Session panel is on screen no corner card appears at all: the panel

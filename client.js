@@ -93,6 +93,9 @@ window.__ModuleLoader__.load({
       'Expand': 'Expand',
       'Collapse': 'Collapse',
       'Waiting for you': 'Waiting for you',
+      '{seconds}s left': '{seconds}s left',
+      'Waiting {seconds}s': 'Waiting {seconds}s',
+      Paused: 'Paused',
       'Chimes and cards for Sessions that need you.': 'Chimes and cards for Sessions that need you.',
       'Sound': 'Sound',
       'Cards': 'Cards',
@@ -148,6 +151,9 @@ window.__ModuleLoader__.load({
       'Expand': '展开',
       'Collapse': '收起',
       'Waiting for you': '等你处理',
+      '{seconds}s left': '还剩 {seconds} 秒',
+      'Waiting {seconds}s': '已等待 {seconds} 秒',
+      Paused: '已暂停',
       'Chimes and cards for Sessions that need you.': '会话需要你时，用提示音和卡片提醒。',
       'Sound': '声音',
       'Cards': '卡片',
@@ -282,10 +288,10 @@ window.__ModuleLoader__.load({
 
     let boundTranslate = null;
 
-    function tr(key) {
+    function tr(key, params) {
       if (boundTranslate) {
         try {
-          const value = boundTranslate(key);
+          const value = boundTranslate(key, params);
           if (typeof value === 'string' && value !== '') return value;
         } catch {
           /* a stale binding after a language switch falls back to the key */
@@ -568,6 +574,83 @@ window.__ModuleLoader__.load({
      * looking at. The cards are independent of mute and of the completion-chime
      * timing — turning either off never changes what the cards do.
      */
+    /**
+     * The framework owns the waiting clock: a timed question reports the
+     * milliseconds left and whether the clock still runs (it freezes while the
+     * user edits). Read it once per card and keep the first sighting as the
+     * denominator, so the ring starts full.
+     */
+    function countdownOf(pending) {
+      try {
+        const snapshot = typeof pending?.snapshot === 'function' ? pending.snapshot() : null;
+        const countdown = snapshot?.countdown;
+        if (!countdown || typeof countdown.remainingMs !== 'number') return null;
+        const remainingMs = Math.max(0, Math.round(countdown.remainingMs));
+        return Object.freeze({
+          totalMs: remainingMs,
+          until: Date.now() + remainingMs,
+          running: countdown.running !== false,
+        });
+      } catch {
+        return null;
+      }
+    }
+
+    /**
+     * Re-render half a second at a time while any visible card carries a running
+     * deadline. Frozen clocks (the user is typing) do not tick on purpose.
+     */
+    function useClockTick(store, cards) {
+      const [, bump] = React.useState(0);
+      const ticking = Array.isArray(cards)
+        && cards.some((card) => card?.countdown || showsElapsed(card));
+      React.useEffect(() => {
+        if (!ticking) return undefined;
+        const timer = setInterval(() => {
+          try {
+            store.refreshClocks?.();
+          } catch {
+            /* a broken clock must not break the cards */
+          }
+          // Elapsed time needs no store change, only a re-render.
+          bump((value) => value + 1);
+        }, 500);
+        return () => clearInterval(timer);
+      }, [ticking]);
+      return ticking;
+    }
+
+    /** Milliseconds left right now, or null when the card carries no clock. */
+    function remainingOf(countdown, now = Date.now()) {
+      if (!countdown || typeof countdown.until !== 'number') return null;
+      return Math.max(0, countdown.until - now);
+    }
+
+    /**
+     * A request without a deadline still shows how long it has been waiting.
+     * Completion cards do not, because they are about the moment they happened.
+     */
+    function elapsedSeconds(card, now = Date.now()) {
+      const at = typeof card?.at === 'number' ? card.at : now;
+      return Math.max(0, Math.floor((now - at) / 1000));
+    }
+
+    function showsElapsed(card) {
+      return card !== undefined && card !== null && card.kind !== 'done' && !card.countdown;
+    }
+
+    function elapsedText(card, now = Date.now()) {
+      return tr('Waiting {seconds}s', { seconds: elapsedSeconds(card, now) });
+    }
+
+    /** '12s left' while the clock runs, 'Paused' while the user is editing. */
+    function countdownText(countdown, now = Date.now()) {
+      if (!countdown) return '';
+      if (countdown.running === false) return tr('Paused');
+      const seconds = Math.max(0, Math.ceil((remainingOf(countdown, now) ?? 0) / 1000));
+      return tr('{seconds}s left', { seconds });
+    }
+
     function collectCards(previous, next, { summaryOf, mainId } = {}) {
       const cards = [];
       if (!(next instanceof Map)) return cards;
@@ -586,6 +669,8 @@ window.__ModuleLoader__.load({
             lines: pendingLines(current),
             pendingKey: String(pending?.key ?? ''),
             answerable: pending?.answerable !== false && typeof pending?.answer === 'function',
+            pending: kind === 'question' ? pending : null,
+            countdown: kind === 'question' ? countdownOf(pending) : null,
           });
           continue;
         }
@@ -605,6 +690,7 @@ window.__ModuleLoader__.load({
       const schedule = options.setTimeout ?? ((fn, ms) => globalThis.setTimeout?.(fn, ms));
       const cancel = options.clearTimeout ?? ((handle) => globalThis.clearTimeout?.(handle));
       const timers = new Map();
+      let sequence = 0;
       let cards = Object.freeze([]);
       const listeners = new Set();
       const emit = () => {
@@ -630,25 +716,42 @@ window.__ModuleLoader__.load({
           /* timer already fired */
         }
       };
-      const shrink = (id) => {
+      const shrink = (id, seq) => {
         clearTimer(id);
-        if (!cards.some((card) => card.id === id && card.phase === 'full')) return;
+        // A replacement keeps the same Session id, so the timer also checks the
+        // card it was scheduled for; otherwise an old four-second timer would
+        // shrink a card the user just got.
+        if (!cards.some((card) => card.id === id && card.seq === seq && card.phase === 'full')) return;
         publish(cards.map((card) => (card.id === id ? { ...card, phase: 'compact' } : card)));
       };
-      const dismiss = (sessionId, kind) => {
-        const keep = cards.filter((card) => card.sessionId !== sessionId || (kind !== undefined && card.kind !== kind));
+      const dismiss = (sessionId) => {
+        const keep = cards.filter((card) => card.sessionId !== sessionId);
         if (keep.length === cards.length) return;
         for (const card of cards) if (!keep.includes(card)) clearTimer(card.id);
         publish(keep);
       };
       const add = (entries) => {
         const next = [...cards];
+        const before = next.length;
+        let replaced = false;
         for (const entry of entries) {
           if (!entry?.sessionId) continue;
-          const id = `${entry.sessionId}:${entry.kind}`;
-          if (next.some((card) => card.id === id)) continue;
-          next.push(Object.freeze({
+          // One card per Session: a fresh alert replaces whatever that Session
+          // was already showing, because two cards for one Session would claim
+          // two things are waiting when only the latest one still applies.
+          const index = next.findIndex((card) => card.sessionId === entry.sessionId);
+          const existing = index === -1 ? undefined : next[index];
+          const same = existing !== undefined
+            && existing.kind === entry.kind
+            && existing.pendingKey === (entry.pendingKey ?? '')
+            && existing.phase === 'full'
+            && existing.title === (entry.title ?? '')
+            && existing.hint === (entry.hint ?? '');
+          if (same) continue;
+          const id = entry.sessionId;
+          const card = Object.freeze({
             id,
+            seq: (sequence += 1),
             sessionId: entry.sessionId,
             kind: entry.kind,
             title: entry.title ?? '',
@@ -656,15 +759,56 @@ window.__ModuleLoader__.load({
             lines: Array.isArray(entry.lines) ? Object.freeze(entry.lines.filter((line) => typeof line === 'string')) : Object.freeze([]),
             pendingKey: typeof entry.pendingKey === 'string' ? entry.pendingKey : '',
             answerable: entry.answerable === true,
+            pending: entry.pending ?? null,
+            countdown: entry.countdown ?? null,
             phase: 'full',
             at: Date.now(),
-          }));
+          });
+          if (index === -1) next.push(card);
+          else {
+            replaced = true;
+            clearTimer(existing.id);
+            next[index] = card;
+          }
           if (entry.kind === 'done') {
-            timers.set(id, schedule?.(() => shrink(id), CARD_DONE_SHRINK_MS));
+            const seq = card.seq;
+            timers.set(id, schedule?.(() => shrink(id, seq), CARD_DONE_SHRINK_MS));
           }
         }
-        if (next.length !== cards.length) publish(next);
+        if (next.length !== before || replaced) publish(next);
       };
+      /**
+       * Re-read every live clock from its request. The framework owns the
+       * deadline (it freezes while the user edits), so the cards only mirror it;
+       * a frozen clock keeps its remaining time instead of draining.
+       */
+      const refreshClocks = (now = Date.now()) => {
+        let changed = false;
+        const next = cards.map((card) => {
+          if (!card.pending || typeof card.pending.snapshot !== 'function') return card;
+          let snapshot;
+          try {
+            snapshot = card.pending.snapshot();
+          } catch {
+            return card;
+          }
+          const countdown = snapshot?.countdown;
+          if (!countdown || typeof countdown.remainingMs !== 'number') {
+            if (card.countdown === null) return card;
+            changed = true;
+            return { ...card, countdown: null };
+          }
+          const remainingMs = Math.max(0, Math.round(countdown.remainingMs));
+          const running = countdown.running !== false;
+          const previous = card.countdown ? remainingOf(card.countdown, now) : null;
+          if (running === card.countdown?.running && previous !== null && Math.abs(previous - remainingMs) < 700) return card;
+          changed = true;
+          const totalMs = card.countdown?.totalMs >= remainingMs ? card.countdown.totalMs : remainingMs;
+          return { ...card, countdown: { totalMs, until: now + remainingMs, running } };
+        });
+        if (changed) publish(next);
+      };
+
       const retitle = (summaryOf) => {
         let changed = false;
         const next = cards.map((card) => {
@@ -688,6 +832,7 @@ window.__ModuleLoader__.load({
         dismiss,
         dismissSession: (sessionId) => dismiss(sessionId),
         retitle,
+        refreshClocks,
         clear() {
           for (const card of cards) clearTimer(card.id);
           publish([]);
@@ -791,11 +936,11 @@ window.__ModuleLoader__.load({
         const status = runtimeService(ctx, 'uiSession')?.sessionStatus?.getSnapshot?.()?.get?.(card.sessionId);
         const pending = status?.pendingInteraction;
         if (!pending || pending.kind !== 'approval') {
-          store.dismiss(card.sessionId, 'approval');
+          store.dismiss(card.sessionId);
           return;
         }
         if (typeof pending.answer !== 'function' || pending.answerable === false) {
-          store.dismiss(card.sessionId, 'approval');
+          store.dismiss(card.sessionId);
           return;
         }
         const settled = pending.answer(decision);
@@ -805,7 +950,7 @@ window.__ModuleLoader__.load({
       } catch (error) {
         console.warn('[sound-alerts] the approval could not be sent', error);
       }
-      store.dismiss(card.sessionId, 'approval');
+      store.dismiss(card.sessionId);
     }
 
     /* --------------------------- session status diff ------------------------- */
@@ -1319,19 +1464,42 @@ window.__ModuleLoader__.load({
       '@keyframes sound-alerts-countdown { from { --sound-alerts-countdown: 100%; } to { --sound-alerts-countdown: 0%; } }',
     ].join('\n');
 
-    const countdownRingStyle = {
+    const ringGeometryStyle = {
       position: 'absolute',
       inset: 0,
       borderRadius: 'inherit',
       padding: 2,
       pointerEvents: 'none',
-      background: 'conic-gradient(from -90deg, var(--dsw-alias-state-success-primary) var(--sound-alerts-countdown), transparent 0)',
       WebkitMask: 'linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0)',
       WebkitMaskComposite: 'xor',
       mask: 'linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0)',
       maskComposite: 'exclude',
+    };
+
+    const countdownRingStyle = {
+      ...ringGeometryStyle,
+      background: 'conic-gradient(from -90deg, var(--dsw-alias-state-success-primary) var(--sound-alerts-countdown), transparent 0)',
       animation: 'sound-alerts-countdown 4s linear forwards',
     };
+
+    /**
+     * A question that carries a deadline drains the same ring, but the width
+     * comes from the framework's remaining time instead of a fixed four
+     * seconds, and the last ten seconds turn amber.
+     */
+    function timedRingStyle(countdown) {
+      const total = countdown?.totalMs > 0 ? countdown.totalMs : 1;
+      const remaining = remainingOf(countdown) ?? 0;
+      const percent = Math.max(0, Math.min(100, (remaining / total) * 100));
+      const color = remaining <= 10000
+        ? 'var(--dsw-alias-state-warn-primary)'
+        : 'var(--dsw-alias-brand-primary)';
+      return {
+        ...ringGeometryStyle,
+        background: `conic-gradient(from -90deg, ${color} var(--sound-alerts-countdown), transparent 0)`,
+        '--sound-alerts-countdown': `${percent.toFixed(2)}%`,
+      };
+    }
 
     const cardLayerStyle = {
       position: 'fixed',
@@ -1477,7 +1645,18 @@ window.__ModuleLoader__.load({
       cursor: 'pointer',
     };
 
+    const cardClockStyle = {
+      marginLeft: 8,
+      color: 'var(--dsw-alias-label-secondary)',
+      fontVariantNumeric: 'tabular-nums',
+      fontWeight: 400,
+    };
+
     const cardKindStyle = {
+      display: 'flex',
+      alignItems: 'baseline',
+      justifyContent: 'space-between',
+      gap: 8,
       fontSize: 12,
       lineHeight: '16px',
       fontWeight: 600,
@@ -1556,6 +1735,7 @@ window.__ModuleLoader__.load({
     }
 
     function AlertCard({ card, detail, expanded, onToggleExpand, onOpen, onDismiss, onAnswer }) {
+      const clock = card.countdown ?? null;
       const title = card.title !== '' ? card.title : tr('Session alerts');
       const glyphStyle = { ...cardGlyphStyle, background: CARD_KIND_COLORS[card.kind] ?? 'var(--dsw-alias-label-secondary)' };
       const openLabel = `${tr('Open session')}: ${title}`;
@@ -1580,11 +1760,15 @@ window.__ModuleLoader__.load({
           }, '×'));
       }
       return h('div', {
-        style: card.kind === 'done' ? { ...alertCardStyle, position: 'relative' } : alertCardStyle,
+        style: card.kind === 'done' || clock ? { ...alertCardStyle, position: 'relative' } : alertCardStyle,
         'data-sound-alerts-card': card.kind,
         'data-session-id': card.sessionId,
       },
-        card.kind === 'done' ? h('span', { style: countdownRingStyle, 'aria-hidden': 'true', 'data-sound-alerts-ring': 'countdown' }) : null,
+        card.kind === 'done'
+          ? h('span', { style: countdownRingStyle, 'aria-hidden': 'true', 'data-sound-alerts-ring': 'countdown' })
+          : clock
+            ? h('span', { style: timedRingStyle(clock), 'aria-hidden': 'true', 'data-sound-alerts-ring': 'deadline' })
+            : null,
         h('div', { style: cardHeadStyle },
           h('span', { style: glyphStyle }, CARD_KIND_GLYPHS[card.kind] ?? '•'),
           h('span', { style: cardTitleStyle, title }, title),
@@ -1595,7 +1779,13 @@ window.__ModuleLoader__.load({
             title: tr('Dismiss'),
             onClick: onDismiss,
           }, '×')),
-        h('div', { style: { ...cardKindStyle, color: CARD_KIND_COLORS[card.kind] ?? 'var(--dsw-alias-label-secondary)' } }, cardKindLabel(card.kind)),
+        h('div', { style: { ...cardKindStyle, color: CARD_KIND_COLORS[card.kind] ?? 'var(--dsw-alias-label-secondary)' } },
+          h('span', null, cardKindLabel(card.kind)),
+          clock
+            ? h('span', { style: cardClockStyle, 'data-sound-alerts-countdown': clock.running === false ? 'paused' : 'running' }, countdownText(clock))
+            : showsElapsed(card)
+              ? h('span', { style: cardClockStyle, 'data-sound-alerts-elapsed': 'running' }, elapsedText(card))
+              : null),
         card.hint !== '' ? h('div', { style: cardHintStyle }, card.hint) : null,
         detail === 'detailed'
           ? h('button', {
@@ -1688,6 +1878,8 @@ window.__ModuleLoader__.load({
       const cards = typeof React.useSyncExternalStore === 'function'
         ? React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
         : store.getSnapshot();
+      // The framework owns the deadline; we only re-read it while a clock runs.
+      useClockTick(store, cards);
       // The panel already lists every waiting Session, so no corner card while
       // it is on screen; closing it brings the cards straight back.
       if (!settings.cards || panelIsShown() || cards.length === 0) return null;
@@ -1697,7 +1889,7 @@ window.__ModuleLoader__.load({
         store.dismissSession(sessionId);
         openSession?.(sessionId);
       };
-      const dismiss = (sessionId, kind) => store.dismiss(sessionId, kind);
+      const dismiss = (sessionId) => store.dismiss(sessionId);
       if (stack === 'merged') {
         return portalToBody(h('div', { style: cardLayerStyle, role: 'region', 'aria-label': tr('Session alerts'), 'data-sound-alerts-cards': 'merged' },
           h(MergedCard, {
@@ -1717,7 +1909,7 @@ window.__ModuleLoader__.load({
           expanded: expanded === card.id,
           onToggleExpand: () => setExpanded(expanded === card.id ? null : card.id),
           onOpen: () => open(card.sessionId),
-          onDismiss: () => dismiss(card.sessionId, card.kind),
+          onDismiss: () => dismiss(card.sessionId),
           onAnswer: onAnswer ? (decision) => onAnswer(card, decision) : undefined,
         })),
         overflow > 0
@@ -1863,6 +2055,7 @@ window.__ModuleLoader__.load({
       const cards = typeof React.useSyncExternalStore === 'function'
         ? React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
         : store.getSnapshot();
+      useClockTick(store, cards);
       if (!cards || cards.length === 0) return null;
       const newestFirst = cards.slice().reverse();
       const visible = newestFirst.slice(0, PANEL_ROW_LIMIT);
@@ -1888,9 +2081,16 @@ window.__ModuleLoader__.load({
           }),
           h('div', { style: panelBodyStyle },
             h('span', { style: panelTitleStyle, title: card.title }, card.title || tr('Waiting for you')),
-            h('span', { style: panelMetaStyle, title: card.hint || undefined }, card.hint
-              ? `${tr(CARD_KIND_KEYS[card.kind] ?? 'Waiting for you')} · ${card.hint}`
-              : tr(CARD_KIND_KEYS[card.kind] ?? 'Waiting for you')),
+            h('span', { style: panelMetaStyle, title: card.hint || undefined }, [
+              card.hint
+                ? `${tr(CARD_KIND_KEYS[card.kind] ?? 'Waiting for you')} · ${card.hint}`
+                : tr(CARD_KIND_KEYS[card.kind] ?? 'Waiting for you'),
+              card.countdown
+                ? ` · ${countdownText(card.countdown)}`
+                : showsElapsed(card)
+                  ? ` · ${elapsedText(card)}`
+                  : '',
+            ].join('')),
           ),
           h('div', { style: panelActionsStyle },
             card.kind === 'approval' && card.answerable !== false && onAnswer
