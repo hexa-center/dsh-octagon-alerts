@@ -873,7 +873,7 @@ test('a question gets its own card and a subagent never does', () => {
   assert.equal(cards.length, 1, 'the subagent stays silent');
   assert.equal(cards[0].kind, 'question');
   assert.equal(cards[0].hint, 'Which plan?', 'the question itself titles the card');
-  assert.deepEqual(cards[0].lines, ['Which plan?', 'Keep it'], 'the options are there for the expanded view');
+  assert.deepEqual(cards[0].lines, ['Which plan?'], 'the card names the question and never echoes its options');
   const card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'question');
   assert.equal(findAll(card, 'data-sound-alerts-card').length, 1);
   assert.deepEqual(card.children.filter(Boolean)[2].children, ['Which plan?'], 'the title shows even at the minimal level');

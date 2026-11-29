@@ -532,20 +532,13 @@ window.__ModuleLoader__.load({
       push(pending.question);
       push(pending.prompt);
       push(pending.detail);
-      if (Array.isArray(pending.options)) {
-        for (const option of pending.options) push(typeof option === 'string' ? option : option?.label);
-      }
-      // A question card owns a batch of `AskUserQuestionItem`s rather than the
-      // flat approval fields above, so the prompt reads first and each option
-      // follows on its own line.
+      // Options are deliberately never rendered: they are the answer a human
+      // has to give in the conversation, and a read-only echo of them invites
+      // clicking text that does nothing.
       const questions = Array.isArray(pending.questions) ? pending.questions : [];
       for (const item of questions) {
         if (!item) continue;
         push(item.question);
-        push(item.detail);
-        if (Array.isArray(item.options)) {
-          for (const option of item.options) push(typeof option === 'string' ? option : option?.label);
-        }
       }
       return lines;
     }
