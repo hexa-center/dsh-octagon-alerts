@@ -108,6 +108,9 @@ window.__ModuleLoader__.load({
       'Only the newest': 'Only the newest',
       'Jump': 'Jump',
       'More waiting': 'More waiting',
+      'Answer': 'Answer',
+      'Or type an answer': 'Or type an answer',
+      'Submit': 'Submit',
     });
     const ZH = Object.freeze({
       'Sound alerts': '音效提醒',
@@ -163,6 +166,9 @@ window.__ModuleLoader__.load({
       'Only the newest': '只显示最新',
       'Jump': '跳转',
       'More waiting': '还有等待中',
+      'Answer': '作答',
+      'Or type an answer': '或直接输入答案',
+      'Submit': '提交',
     });
 
     /* ------------------------------- settings ------------------------------- */
@@ -563,6 +569,53 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * The answerable shape of a pending question, kept as plain data so the
+     * renderer never touches the framework object. Only what the request
+     * carries is copied, and an item without an id is dropped: an answer needs
+     * the id the asker chose.
+     */
+    function questionSpecs(pending) {
+      const items = Array.isArray(pending?.questions) ? pending.questions : [];
+      const specs = [];
+      for (const item of items) {
+        const id = typeof item?.id === 'string' ? item.id : '';
+        if (id === '') continue;
+        const options = Array.isArray(item?.options) ? item.options : [];
+        const labels = [];
+        for (const option of options) {
+          const label = typeof option === 'string' ? option : option?.label;
+          if (typeof label === 'string' && label !== '' && !labels.includes(label)) labels.push(label);
+        }
+        specs.push({
+          id,
+          title: typeof item?.question === 'string' ? item.question : '',
+          options: labels,
+          multiSelect: item?.multiSelect === true,
+        });
+      }
+      return specs;
+    }
+
+    /**
+     * Whether this request can be settled from an alert surface at all. A
+     * plan review keeps its own protocol, a review card has already settled,
+     * and a card whose channel is gone cannot accept a batch.
+     */
+    function canAnswerQuestion(pending) {
+      if (!pending || pending.kind !== 'question') return false;
+      if (Array.isArray(pending.review)) return false;
+      if (typeof pending.answer !== 'function') return false;
+      if (questionSpecs(pending).length === 0) return false;
+      try {
+        const snapshot = typeof pending.snapshot === 'function' ? pending.snapshot() : undefined;
+        if (snapshot && (snapshot.closed === true || snapshot.channel === 'none')) return false;
+      } catch {
+        /* a snapshot that cannot be read is not a reason to offer answering */
+      }
+      return true;
+    }
+
+    /**
      * Compare two status snapshots and name the cards that should appear: the
      * same transitions as the chimes, but only for Sessions the user is not
      * looking at. The cards are independent of mute and of the completion-chime
@@ -585,7 +638,9 @@ window.__ModuleLoader__.load({
             hint: cardHint(current, kind),
             lines: pendingLines(current),
             pendingKey: String(pending?.key ?? ''),
-            answerable: pending?.answerable !== false && typeof pending?.answer === 'function',
+            answerable: kind === 'approval' && pending?.answerable !== false && typeof pending?.answer === 'function',
+            questions: kind === 'question' ? questionSpecs(pending) : [],
+            questionAnswerable: kind === 'question' && canAnswerQuestion(pending),
           });
           continue;
         }
@@ -656,6 +711,8 @@ window.__ModuleLoader__.load({
             lines: Array.isArray(entry.lines) ? Object.freeze(entry.lines.filter((line) => typeof line === 'string')) : Object.freeze([]),
             pendingKey: typeof entry.pendingKey === 'string' ? entry.pendingKey : '',
             answerable: entry.answerable === true,
+            questions: Object.freeze(Array.isArray(entry.questions) ? entry.questions : []),
+            questionAnswerable: entry.questionAnswerable === true,
             phase: 'full',
             at: Date.now(),
           }));
@@ -806,6 +863,47 @@ window.__ModuleLoader__.load({
         console.warn('[sound-alerts] the approval could not be sent', error);
       }
       store.dismiss(card.sessionId, 'approval');
+    }
+
+    /**
+     * Settle a question batch the way its composer does: build the structured
+     * `answers` payload and hand it to the pending object's own channel, never
+     * to a re-implemented RPC. The same narrowing the composer applies is kept,
+     * so a custom text on a single-select question replaces its selection, and a
+     * card that lost its channel simply retires.
+     */
+    function answerQuestion(ctx, store, card, answers) {
+      try {
+        const status = runtimeService(ctx, 'uiSession')?.sessionStatus?.getSnapshot?.()?.get?.(card.sessionId);
+        const pending = status?.pendingInteraction;
+        if (!pending || pending.kind !== 'question' || !canAnswerQuestion(pending)) {
+          store.dismiss(card.sessionId, 'question');
+          return;
+        }
+        const specs = Array.isArray(card.questions) ? card.questions : [];
+        if (specs.length === 0) {
+          store.dismiss(card.sessionId, 'question');
+          return;
+        }
+        const payload = {
+          answers: specs.map((spec) => {
+            const value = answers?.[spec.id] ?? {};
+            const selected = Array.isArray(value.selected)
+              ? value.selected.filter((label) => typeof label === 'string' && spec.options.includes(label))
+              : [];
+            const custom = typeof value.custom === 'string' ? value.custom.trim() : '';
+            if (custom !== '' && spec.multiSelect !== true) return { id: spec.id, selected: [], custom };
+            return custom === '' ? { id: spec.id, selected } : { id: spec.id, selected, custom };
+          }),
+        };
+        const settled = pending.answer(payload);
+        if (settled && typeof settled.catch === 'function') {
+          settled.catch((error) => console.warn('[sound-alerts] the answer could not be sent', error));
+        }
+      } catch (error) {
+        console.warn('[sound-alerts] the answer could not be sent', error);
+      }
+      store.dismiss(card.sessionId, 'question');
     }
 
     /* --------------------------- session status diff ------------------------- */
@@ -1530,7 +1628,173 @@ window.__ModuleLoader__.load({
       return lines.length > 0 ? lines.join('\n') : tr('Details are shown in the conversation.');
     }
 
-    function AlertCard({ card, detail, expanded, onToggleExpand, onOpen, onDismiss, onAnswer }) {
+    /* --------------------------- answering a question ----------------------- */
+
+    /*
+     * A question can be settled straight from the alert: the framework hands the
+     * pending request an `answer(answers)` channel, so this form only collects
+     * the same structured batch the conversation composer would send. Options
+     * are buttons here (and only here) because they are the answer itself, not
+     * a read-only echo of it.
+     */
+
+    /** One draft batch per question id, so a remount never loses typing. */
+    const questionDrafts = new Map();
+
+    const answerFormStyle = {
+      display: 'flex',
+      flexDirection: 'column',
+      gap: 6,
+      width: '100%',
+      minWidth: 0,
+      marginTop: 6,
+    };
+    const answerSpecStyle = {
+      display: 'flex',
+      flexDirection: 'column',
+      gap: 4,
+      minWidth: 0,
+    };
+    const answerQuestionStyle = {
+      fontSize: 12,
+      lineHeight: '16px',
+      color: 'var(--dsw-alias-label-primary)',
+      whiteSpace: 'normal',
+      wordBreak: 'break-word',
+    };
+    const answerOptionRowStyle = {
+      display: 'flex',
+      flexWrap: 'wrap',
+      gap: 4,
+      minWidth: 0,
+    };
+    const answerOptionStyle = {
+      padding: '2px 8px',
+      borderRadius: 999,
+      border: '1px solid var(--dsw-alias-border-l2)',
+      background: 'transparent',
+      color: 'var(--dsw-alias-label-secondary)',
+      fontSize: 11.5,
+      lineHeight: '16px',
+      textAlign: 'left',
+      cursor: 'pointer',
+      outlineOffset: 2,
+    };
+    const answerInputStyle = {
+      width: '100%',
+      boxSizing: 'border-box',
+      height: 26,
+      padding: '0 8px',
+      borderRadius: 6,
+      border: '1px solid var(--dsw-alias-border-l1)',
+      background: 'var(--dsw-alias-bg-layer-1)',
+      color: 'var(--dsw-alias-label-primary)',
+      fontSize: 12,
+      outlineOffset: 2,
+    };
+    const answerSubmitStyle = {
+      alignSelf: 'flex-end',
+      flex: 'none',
+      padding: '2px 10px',
+      borderRadius: 6,
+      border: '1px solid var(--dsw-alias-brand-primary)',
+      background: 'var(--dsw-alias-brand-primary)',
+      color: 'var(--dsw-alias-bg-base)',
+      fontSize: 11.5,
+      lineHeight: '16px',
+      cursor: 'pointer',
+      outlineOffset: 2,
+    };
+
+    /**
+     * Collect one batch and hand it over. A single-select question with one
+     * item settles on the click itself, the way the composer advances; every
+     * other shape waits for the submit button so a batch is never half sent.
+     */
+    function QuestionAnswerForm({ card, onAnswer }) {
+      const specs = Array.isArray(card.questions) ? card.questions : [];
+      const [, bumpRevision] = React.useState(0);
+      if (specs.length === 0) return null;
+      const valueOf = (id) => {
+        const stored = questionDrafts.get(id);
+        return {
+          selected: Array.isArray(stored?.selected) ? stored.selected : [],
+          custom: typeof stored?.custom === 'string' ? stored.custom : '',
+        };
+      };
+      const write = (id, value) => {
+        questionDrafts.set(id, value);
+        bumpRevision((revision) => revision + 1);
+      };
+      const answered = (spec) => {
+        const value = valueOf(spec.id);
+        return value.selected.length > 0 || value.custom.trim() !== '';
+      };
+      const ready = specs.every(answered);
+      const submit = () => {
+        const complete = specs.every(answered);
+        if (!complete || typeof onAnswer !== 'function') return;
+        const batch = {};
+        for (const spec of specs) batch[spec.id] = valueOf(spec.id);
+        for (const spec of specs) questionDrafts.delete(spec.id);
+        onAnswer(batch);
+      };
+      const choose = (spec, label) => {
+        const current = valueOf(spec.id);
+        const selected = spec.multiSelect === true
+          ? (current.selected.includes(label)
+            ? current.selected.filter((item) => item !== label)
+            : [...current.selected, label])
+          : [label];
+        write(spec.id, { ...current, selected });
+        if (specs.length === 1 && spec.multiSelect !== true) {
+          const batch = { [spec.id]: { selected, custom: current.custom } };
+          questionDrafts.delete(spec.id);
+          onAnswer?.(batch);
+        }
+      };
+      return h('div', { style: answerFormStyle, 'data-sound-alerts-form': 'question' },
+        specs.map((spec) => h('div', { key: spec.id, style: answerSpecStyle },
+          h('div', { style: answerQuestionStyle }, spec.title),
+          spec.options.length > 0
+            ? h('div', { style: answerOptionRowStyle }, spec.options.map((label) => {
+              const active = valueOf(spec.id).selected.includes(label);
+              return h('button', {
+                key: label,
+                type: 'button',
+                style: active
+                  ? { ...answerOptionStyle, borderColor: 'var(--dsw-alias-brand-primary)', color: 'var(--dsw-alias-brand-primary)' }
+                  : answerOptionStyle,
+                'aria-pressed': active ? 'true' : 'false',
+                'data-sound-alerts-option': label,
+                onClick: () => choose(spec, label),
+              }, label);
+            }))
+            : null,
+          h('input', {
+            type: 'text',
+            style: answerInputStyle,
+            value: valueOf(spec.id).custom,
+            placeholder: tr('Or type an answer'),
+            'aria-label': `${tr('Answer')}: ${spec.title}`,
+            'data-sound-alerts-input': spec.id,
+            onChange: (event) => write(spec.id, { ...valueOf(spec.id), custom: event?.target?.value ?? '' }),
+            onKeyDown: (event) => {
+              if (event?.key !== 'Enter') return;
+              event.preventDefault?.();
+              submit();
+            },
+          }))),
+        h('button', {
+          type: 'button',
+          style: ready ? answerSubmitStyle : { ...answerSubmitStyle, opacity: 0.5, cursor: 'default' },
+          disabled: ready !== true,
+          'data-sound-alerts-submit': 'question',
+          onClick: submit,
+        }, tr('Submit')));
+    }
+
+    function AlertCard({ card, detail, expanded, onToggleExpand, onOpen, onDismiss, onAnswer, onAnswerQuestion }) {
       const title = card.title !== '' ? card.title : tr('Session alerts');
       const glyphStyle = { ...cardGlyphStyle, background: CARD_KIND_COLORS[card.kind] ?? 'var(--dsw-alias-label-secondary)' };
       const openLabel = `${tr('Open session')}: ${title}`;
@@ -1577,6 +1841,12 @@ window.__ModuleLoader__.load({
           : null,
         detail === 'detailed' && expanded === true
           ? h('div', { style: cardExpandedStyle, onClick: (event) => event.stopPropagation() }, cardExpandText(card))
+          : null,
+        card.kind === 'question' && card.questionAnswerable === true && detail !== 'minimal'
+          ? h(QuestionAnswerForm, {
+            card,
+            onAnswer: typeof onAnswerQuestion === 'function' ? (answers) => onAnswerQuestion(answers) : undefined,
+          })
           : null,
         h('div', { style: cardFooterStyle },
           card.kind === 'approval' && card.answerable !== false && typeof onAnswer === 'function'
@@ -1650,7 +1920,7 @@ window.__ModuleLoader__.load({
       return content;
     }
 
-    function CardHost({ store, openSession, onAnswer }) {
+    function CardHost({ store, openSession, onAnswer, onAnswerQuestion }) {
       const [revision, setRevision] = React.useState(0);
       const [expanded, setExpanded] = React.useState(null);
       React.useEffect(() => subscribeSettings(() => setRevision((value) => value + 1)), []);
@@ -1689,6 +1959,7 @@ window.__ModuleLoader__.load({
           onOpen: () => open(card.sessionId),
           onDismiss: () => dismiss(card.sessionId, card.kind),
           onAnswer: onAnswer ? (decision) => onAnswer(card, decision) : undefined,
+          onAnswerQuestion: onAnswerQuestion ? (answers) => onAnswerQuestion(card, answers) : undefined,
         })),
         overflow > 0
           ? h('div', { style: { ...cardPillStyle, color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, `+${overflow}`)
@@ -1821,7 +2092,7 @@ window.__ModuleLoader__.load({
     /** Rows the section shows before it folds the rest into one line. */
     const PANEL_ROW_LIMIT = 5;
 
-    function AlertsSection({ store, openSession, onAnswer, dismissOverlay }) {
+    function AlertsSection({ store, openSession, onAnswer, onAnswerQuestion, dismissOverlay }) {
       const [, setRevision] = React.useState(0);
       React.useEffect(() => subscribeSettings(() => setRevision((value) => value + 1)), []);
       // The panel renders its sections only while it shows, so this mount is
@@ -1861,6 +2132,12 @@ window.__ModuleLoader__.load({
             h('span', { style: panelMetaStyle, title: card.hint || undefined }, card.hint
               ? `${tr(CARD_KIND_KEYS[card.kind] ?? 'Waiting for you')} · ${card.hint}`
               : tr(CARD_KIND_KEYS[card.kind] ?? 'Waiting for you')),
+            card.kind === 'question' && card.questionAnswerable === true
+              ? h(QuestionAnswerForm, {
+                card,
+                onAnswer: typeof onAnswerQuestion === 'function' ? (answers) => onAnswerQuestion(card, answers) : undefined,
+              })
+              : null,
           ),
           h('div', { style: panelActionsStyle },
             card.kind === 'approval' && card.answerable !== false && onAnswer
@@ -2097,6 +2374,7 @@ window.__ModuleLoader__.load({
             store: cardStore,
             openSession,
             onAnswer: (card, decision) => answerApproval(ctx, cardStore, card, decision),
+            onAnswerQuestion: (card, answers) => answerQuestion(ctx, cardStore, card, answers),
           })
           : null))), 'sound-alerts: card layer');
         ctx.effect(() => slots.inject('conversation.session.panel.section', () => slots.register({
@@ -2110,6 +2388,7 @@ window.__ModuleLoader__.load({
             openSession,
             dismissOverlay: ownerProps?.dismissOverlay,
             onAnswer: (card, decision) => answerApproval(ctx, cardStore, card, decision),
+            onAnswerQuestion: (card, answers) => answerQuestion(ctx, cardStore, card, answers),
           })
           : null))), 'sound-alerts: session panel section');
         ctx.effect(() => slots.inject('settings.section', () => slots.register({

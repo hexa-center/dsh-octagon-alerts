@@ -1000,6 +1000,143 @@ test('a question card never offers an allow or reject button', () => {
   harness.dispose();
 });
 
+test('a question card answers its batch without opening the conversation', () => {
+  const harness = applyFresh();
+  harness.setById('q1', { id: 'q1', displayTitle: 'Pick a plan', retainedBy: {} });
+  const sent = [];
+  const pending = {
+    kind: 'question',
+    key: 'question:11',
+    questions: [{ id: 'a', question: 'Which plan?', options: [{ label: 'Keep it' }, { label: 'Rewrite it' }] }],
+    answer(answers) {
+      sent.push(answers);
+      return Promise.resolve();
+    },
+    snapshot() {
+      return { channel: 'waterfall', closed: false };
+    },
+  };
+  harness.publish(new Map([['q1', status({ running: true, pendingInteraction: pending })]]));
+  const card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'question');
+  assert.ok(findNode(card, 'data-sound-alerts-form', 'question'), 'the card can be answered in place');
+  findNode(card, 'data-sound-alerts-option', 'Keep it').props.onClick();
+  assert.deepEqual(sent, [{ answers: [{ id: 'a', selected: ['Keep it'] }] }], 'the batch goes through the pending request');
+  assert.deepEqual(hook.cards(), [], 'answering retires the card');
+  harness.dispose();
+});
+
+test('a multi-select question waits for submit and carries the custom text', () => {
+  const harness = applyFresh();
+  harness.setById('q1', { id: 'q1', displayTitle: 'Pick', retainedBy: {} });
+  const sent = [];
+  const pending = {
+    kind: 'question',
+    key: 'question:12',
+    questions: [{ id: 'a', question: 'Which parts?', multiSelect: true, options: [{ label: 'Docs' }, { label: 'Tests' }] }],
+    answer(answers) {
+      sent.push(answers);
+      return Promise.resolve();
+    },
+    snapshot() {
+      return { channel: 'waterfall', closed: false };
+    },
+  };
+  harness.publish(new Map([['q1', status({ running: true, pendingInteraction: pending })]]));
+  const card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'question');
+  assert.equal(findNode(card, 'data-sound-alerts-submit', 'question').props.disabled, true, 'nothing chosen yet');
+  findNode(card, 'data-sound-alerts-option', 'Docs').props.onClick();
+  findNode(card, 'data-sound-alerts-option', 'Tests').props.onClick();
+  findNode(card, 'data-sound-alerts-input', 'a').props.onChange({ target: { value: 'and the changelog' } });
+  findNode(card, 'data-sound-alerts-submit', 'question').props.onClick();
+  assert.deepEqual(sent, [{ answers: [{ id: 'a', selected: ['Docs', 'Tests'], custom: 'and the changelog' }] }]);
+  harness.dispose();
+});
+
+test('a free-text answer on a single question becomes the answer itself', () => {
+  const harness = applyFresh();
+  harness.setById('q1', { id: 'q1', displayTitle: 'Pick', retainedBy: {} });
+  const sent = [];
+  const pending = {
+    kind: 'question',
+    key: 'question:13',
+    questions: [{ id: 'a', question: 'Name the branch', options: [{ label: 'main' }] }],
+    answer(answers) {
+      sent.push(answers);
+      return Promise.resolve();
+    },
+    snapshot() {
+      return { channel: 'waterfall', closed: false };
+    },
+  };
+  harness.publish(new Map([['q1', status({ running: true, pendingInteraction: pending })]]));
+  const card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'question');
+  findNode(card, 'data-sound-alerts-option', 'main').props.onClick();
+  assert.deepEqual(sent[0], { answers: [{ id: 'a', selected: ['main'] }] }, 'a single-select click settles right away');
+  harness.publish(new Map([['q1', status({ running: true, pendingInteraction: { ...pending, key: 'question:14' } })]]));
+  const second = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'question');
+  findNode(second, 'data-sound-alerts-input', 'a').props.onChange({ target: { value: 'release/2.0' } });
+  findNode(second, 'data-sound-alerts-submit', 'question').props.onClick();
+  assert.deepEqual(sent[1], { answers: [{ id: 'a', selected: [], custom: 'release/2.0' }] }, 'custom text replaces the selection');
+  harness.dispose();
+});
+
+test('a request without an answer channel offers no form', () => {
+  const harness = applyFresh();
+  harness.setById('q1', { id: 'q1', displayTitle: 'Pick', retainedBy: {} });
+  harness.publish(new Map([['q1', status({ running: true, pendingInteraction: { kind: 'question', key: 'question:1', questions: [{ id: 'a', question: 'Which plan?' }] } })]]));
+  const card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'question');
+  assert.equal(findAll(card, 'data-sound-alerts-form').length, 0, 'no channel, no form');
+  harness.dispose();
+});
+
+test('a plan review keeps its own protocol instead of an inline batch', () => {
+  const harness = applyFresh();
+  harness.setById('q1', { id: 'q1', displayTitle: 'Review', retainedBy: {} });
+  harness.publish(new Map([['q1', status({
+    running: true,
+    pendingInteraction: {
+      kind: 'plan-review',
+      key: 'question:15',
+      questions: [{ id: 'a', question: 'Approve this plan?', options: [{ label: 'Approve' }] }],
+      answer() {
+        return Promise.resolve();
+      },
+      snapshot() {
+        return { channel: 'waterfall', closed: false };
+      },
+    },
+  })]]));
+  const card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'question');
+  assert.equal(findAll(card, 'data-sound-alerts-form').length, 0, 'plan review answers through its own slot');
+  harness.dispose();
+});
+
+test('a panel row answers a question in place too', () => {
+  const harness = applyFresh();
+  harness.setById('q1', { id: 'q1', displayTitle: 'Pick a plan', retainedBy: {} });
+  const sent = [];
+  harness.publish(new Map([['q1', status({
+    running: true,
+    pendingInteraction: {
+      kind: 'question',
+      key: 'question:16',
+      questions: [{ id: 'a', question: 'Which plan?', options: [{ label: 'Keep it' }] }],
+      answer(answers) {
+        sent.push(answers);
+        return Promise.resolve();
+      },
+      snapshot() {
+        return { channel: 'waterfall', closed: false };
+      },
+    },
+  })]]));
+  const tree = expand(renderSection(harness));
+  findNode(tree, 'data-sound-alerts-option', 'Keep it').props.onClick();
+  assert.deepEqual(sent, [{ answers: [{ id: 'a', selected: ['Keep it'] }] }]);
+  assert.deepEqual(hook.cards(), [], 'the row retires with the card');
+  harness.dispose();
+});
+
 test('the card labels follow the active locale', () => {
   const harness = applyFresh();
   harness.setLocale('zh');
