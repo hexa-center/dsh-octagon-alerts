@@ -113,29 +113,28 @@ const hook = globalThis.__dshSoundAlertsTest;
 assert.ok(hook, 'the test hook is exposed only under the test flag');
 assert.deepEqual(
   [...plugin.inject].sort(),
-  ['locale', 'sessions', 'slots', 'uiSession', 'uiSession.sessionStatus', 'uiWorkspace'],
-  'the client half declares the Session services it reads, including the status table and the navigator',
+  ['locale', 'sessions', 'slots', 'uiSession', 'uiWorkspace'],
+  'the client half declares only services every supported DSH release has; the status table is read through ctx.get',
 );
 
 /* -------------------------------- harness ---------------------------------- */
 
-function makeHarness({ legacyGet = false } = {}) {
+function makeHarness({ legacyGet = false, splitStatus = false, statusMisses = 0 } = {}) {
   const listeners = new Set();
   let snapshot = new Map();
   const byId = {};
   const registered = [];
   const opened = [];
-  const uiSession = {
-    sessionStatus: {
-      getSnapshot: () => snapshot,
-      subscribe(fn) {
-        listeners.add(fn);
-        return () => {
-          listeners.delete(fn);
-        };
-      },
+  const statusObservable = {
+    getSnapshot: () => snapshot,
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
     },
   };
+  const uiSession = { sessionStatus: statusObservable };
   // The real locale service resolves registered dictionaries at call time, so
   // the harness does too; otherwise an assertion could compare a key with itself
   // and a missing translation would still pass.
@@ -163,9 +162,32 @@ function makeHarness({ legacyGet = false } = {}) {
     uiWorkspace: { openSession: (sessionId) => opened.push(sessionId) },
     uiSession,
   };
+  // The 0.2.3 runtime guards `uiSession.sessionStatus` behind its own inject, so a
+  // split-status harness fails loudly if the plugin reaches for the property.
+  if (splitStatus) {
+    Object.defineProperty(uiSession, 'sessionStatus', {
+      get() {
+        throw new Error('cannot get property "uiSession.sessionStatus" without inject');
+      },
+    });
+  }
+  const split = splitStatus ? { 'uiSession.sessionStatus': statusObservable } : {};
+  let misses = statusMisses;
+  if (misses > 0) {
+    Object.defineProperty(uiSession, 'sessionStatus', {
+      get() {
+        if (misses > 0) {
+          misses -= 1;
+          throw new Error('service not registered yet');
+        }
+        return statusObservable;
+      },
+    });
+  }
   const effects = [];
   const ctx = {
-    ...(legacyGet ? { get: (name) => services[name] } : services),
+    ...(legacyGet ? { get: (name) => ({ ...services, ...split })[name] } : services),
+    ...(splitStatus ? { get: (name) => split[name] } : {}),
     effect(fn) {
       const dispose = fn();
       effects.push(dispose);
@@ -307,6 +329,45 @@ test('also resolves services on a client runtime that only offers ctx.get', () =
   const before = startedCount();
   harness.publish(new Map([['s1', status({ pendingInteraction: { kind: 'approval', key: 'approval:1' } })]]));
   assert.ok(startedCount() > before, 'the approval chime scheduled its oscillators');
+  harness.dispose();
+});
+
+test('reads the split status service through ctx.get on a 0.2.3 runtime', () => {
+  const harness = makeHarness({ splitStatus: true });
+  hook.resetGuard();
+  // The guarded property throws if the plugin reaches for it without inject.
+  assert.throws(() => harness.ctx.uiSession.sessionStatus);
+  plugin.apply(harness.ctx);
+  assert.equal(harness.listening, true, 'the engine subscribes through ctx.get');
+  const before = startedCount();
+  harness.publish(
+    new Map([
+      [
+        's1',
+        status({ pendingInteraction: { kind: 'question', key: 'question:1', questions: [{ id: 'q1', question: 'Pick one' }] } }),
+      ],
+    ]),
+  );
+  assert.ok(startedCount() > before, 'the question chime still plays on the split runtime');
+  harness.dispose();
+});
+
+test('keeps looking when the status service lands after the plugin', async () => {
+  const harness = makeHarness({ statusMisses: 2, legacyGet: true });
+  // Collapse the retry delay so the test does not sleep; the engine schedules it
+  // with plain setTimeout, so a one-shot shim is enough.
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn) => {
+    fn();
+    return 0;
+  };
+  try {
+    hook.resetGuard();
+    plugin.apply(harness.ctx);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+  assert.equal(harness.listening, true, 'the engine attached once the service appeared');
   harness.dispose();
 });
 

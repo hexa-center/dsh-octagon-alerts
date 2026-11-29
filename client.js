@@ -1,15 +1,16 @@
 /**
  * Sound alerts — browser half.
  *
- * Watches `uiSession.sessionStatus` (the Session Controller's UI status: running
- * / pending interaction / unread completion) and plays one short synthesized
- * chime per state transition:
+ * Watches the Session status table (running / pending interaction / unread
+ * completion) — `uiSession.sessionStatus` as its own service since DSH 0.2.3,
+ * a `uiSession` property before that, both read with `ctx.get` — and plays one
+ * short synthesized chime per state transition:
  *
  *   approval  — a Session is waiting for the user to grant or deny permission
  *   question  — a Session is waiting for the user to pick an option / answer
  *   done      — a Session stopped running (the turn finished)
  *
- * Each alert kind plays a chime preset the user picks in Settings → General
+ * Each alert kind plays a chime preset the user picks in Settings → Sound alerts
  * (eight synthesized presets, previewable). The Web Audio graph is created
  * lazily and kept alive for the page; nothing is played while the user has
  * muted the alerts. Mute state, the completion preference and the chosen
@@ -388,6 +389,8 @@ window.__ModuleLoader__.load({
     const ALERT_PRIORITY = Object.freeze({ approval: 0, question: 1, done: 2 });
     /** Only absorbs double fires from one snapshot wave; the diff dedupes repeats. */
     const REPEAT_GUARD_MS = 300;
+const STATUS_RETRY_MS = 200;
+const STATUS_RETRY_LIMIT = 25;
 
     let audioContext = null;
     let masterGain = null;
@@ -933,7 +936,7 @@ window.__ModuleLoader__.load({
     function answerApproval(ctx, store, card, decision) {
       if (decision !== 'allowed-once' && decision !== 'rejected') return;
       try {
-        const status = runtimeService(ctx, 'uiSession')?.sessionStatus?.getSnapshot?.()?.get?.(card.sessionId);
+        const status = statusService(ctx)?.getSnapshot?.()?.get?.(card.sessionId);
         const pending = status?.pendingInteraction;
         if (!pending || pending.kind !== 'approval') {
           store.dismiss(card.sessionId);
@@ -1034,27 +1037,34 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function startStatusEngine(ctx) {
-      // `uiSession.sessionStatus` is its own injected service since the Session status
-      // split, so the property read must stay inside the inject-guarded context.
-      const uiSession = runtimeService(ctx, 'uiSession');
-      let observable;
+    /**
+     * Read the Session status table on both halves of the 0.2.3 split: it is its
+     * own service there, and a property of `uiSession` before that. `ctx.get` is
+     * the framework's way to read a service without declaring it, so this plugin
+     * loads on 0.2.2 and 0.2.3 alike.
+     */
+    function statusService(ctx) {
+      let service;
       try {
-        observable = uiSession?.sessionStatus;
+        service = ctx.get?.('uiSession.sessionStatus');
       } catch {
-        observable = undefined;
+        service = undefined;
       }
-      if (!observable || typeof observable.subscribe !== 'function') {
-        // `uiSession` is in this module's inject list, so this only happens when
-        // the Client half is loaded without the Session UI: keep the toggle and
-        // make the reason discoverable instead of failing silently.
-        try {
-          globalThis.console?.warn?.('[sound-alerts] uiSession.sessionStatus unavailable; alerts are disabled');
-        } catch {
-          /* console unavailable */
-        }
-        return () => {};
+      if (service && typeof service.getSnapshot === 'function') return service;
+      try {
+        const legacy = runtimeService(ctx, 'uiSession')?.sessionStatus;
+        if (legacy && typeof legacy.getSnapshot === 'function') return legacy;
+      } catch {
+        /* the split runtime guards the property behind its own inject */
       }
+      return undefined;
+    }
+
+    function startStatusEngine(ctx) {
+      let stopped = false;
+      let unsubscribe;
+      let retry;
+      let attempts = 0;
       const sessions = runtimeService(ctx, 'sessions');
       const summaryOf = (sessionId) => {
         try {
@@ -1063,19 +1073,40 @@ window.__ModuleLoader__.load({
           return undefined;
         }
       };
-      let previous = snapshotOf(observable) ?? new Map();
-      let stopped = false;
-      const unsubscribe = observable.subscribe(() => {
+
+      const attach = () => {
         if (stopped) return;
-        const next = snapshotOf(observable);
-        if (!next) return;
-        if (next === previous) return;
-        const alerts = collectAlerts(previous, next, summaryOf);
-        previous = next;
-        if (alerts.length > 0) playAlerts(alerts);
-      });
+        const observable = statusService(ctx);
+        if (!observable || typeof observable.subscribe !== 'function') {
+          // On the split runtime the service may land a turn after this module, so
+          // keep looking instead of disabling the plugin for the whole page load.
+          if (attempts === 0) {
+            try {
+              globalThis.console?.warn?.('[sound-alerts] Session status not ready yet; retrying');
+            } catch {
+              /* console unavailable */
+            }
+          }
+          attempts += 1;
+          if (attempts <= STATUS_RETRY_LIMIT) retry = setTimeout(attach, STATUS_RETRY_MS);
+          return;
+        }
+        let previous = snapshotOf(observable) ?? new Map();
+        unsubscribe = observable.subscribe(() => {
+          if (stopped) return;
+          const next = snapshotOf(observable);
+          if (!next) return;
+          if (next === previous) return;
+          const alerts = collectAlerts(previous, next, summaryOf);
+          previous = next;
+          if (alerts.length > 0) playAlerts(alerts);
+        });
+      };
+
+      attach();
       return () => {
         stopped = true;
+        clearTimeout(retry);
         try {
           unsubscribe?.();
         } catch {
@@ -2413,7 +2444,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'uiSession', 'uiSession.sessionStatus', 'sessions', 'uiWorkspace'],
+      inject: ['slots', 'locale', 'uiSession', 'sessions', 'uiWorkspace'],
       apply,
     };
   },
