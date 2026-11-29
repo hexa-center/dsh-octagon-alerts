@@ -938,6 +938,61 @@ test('the shrunken pill keeps a way to open its Session', () => {
   assert.equal(open.props['aria-label'], 'Jump to session: Fix the build');
 });
 
+test('an approval card can be answered without leaving the conversation', () => {
+  const harness = applyFresh();
+  harness.setById('s1', { id: 's1', displayTitle: 'Risky', retainedBy: {} });
+  const answered = [];
+  const pending = {
+    kind: 'approval',
+    key: 'approval:9',
+    toolName: 'bash',
+    reason: 'Run the test suite',
+    answerable: true,
+    answer(decision) {
+      answered.push(decision);
+      return Promise.resolve();
+    },
+  };
+  harness.publish(new Map([['s1', status({ running: true, pendingInteraction: pending })]]));
+  const card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'approval');
+  const allow = findNode(card, 'data-sound-alerts-answer', 'allowed-once');
+  const reject = findNode(card, 'data-sound-alerts-answer', 'rejected');
+  assert.equal(allow.children[0], 'Allow once');
+  assert.equal(reject.children[0], 'Reject');
+  allow.props.onClick();
+  assert.deepEqual(answered, ['allowed-once'], 'the decision goes through the framework pending object');
+  assert.deepEqual(hook.cards(), [], 'and the card retires');
+  harness.dispose();
+});
+
+test('reject works too, and an unanswerable request shows no decisions', () => {
+  const harness = applyFresh();
+  harness.setById('s1', { id: 's1', displayTitle: 'Risky', retainedBy: {} });
+  const answered = [];
+  const answer = (decision) => {
+    answered.push(decision);
+    return Promise.resolve();
+  };
+  harness.publish(new Map([['s1', status({ running: true, pendingInteraction: { kind: 'approval', key: 'approval:1', toolName: 'bash', answerable: true, answer } })]]));
+  let card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'approval');
+  findNode(card, 'data-sound-alerts-answer', 'rejected').props.onClick();
+  assert.deepEqual(answered, ['rejected']);
+
+  harness.publish(new Map([['s1', status({ running: true, pendingInteraction: { kind: 'approval', key: 'approval:2', toolName: 'bash', answerable: false, answer } })]]));
+  card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'approval');
+  assert.equal(findAll(card, 'data-sound-alerts-answer').length, 0, 'a settled request offers no buttons');
+  harness.dispose();
+});
+
+test('a question card never offers an allow or reject button', () => {
+  const harness = applyFresh();
+  harness.setById('q1', { id: 'q1', displayTitle: 'Pick', retainedBy: {} });
+  harness.publish(new Map([['q1', status({ running: true, pendingInteraction: { kind: 'question', key: 'question:1', questions: [{ id: 'a', question: 'Which plan?' }] } })]]));
+  const card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'question');
+  assert.equal(findAll(card, 'data-sound-alerts-answer').length, 0, 'the answer form stays in the conversation');
+  harness.dispose();
+});
+
 test('the card labels follow the active locale', () => {
   const harness = applyFresh();
   harness.setLocale('zh');

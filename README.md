@@ -33,6 +33,11 @@ card appears in the top-right corner of the window, next to the chime:
   the tool, when there is none) for an approval;
 - a **Jump to session** button (and the `↗` on a shrunken pill) opens that
   Session and retires the card;
+- an approval card can also be answered in place with **Allow once** or
+  **Reject**: the card calls the same pending request object the conversation
+  uses, so the decision reaches the Host exactly once. A request that is already
+  settled, or one that offers no decision path, shows no buttons. Persistent
+  grants ("always allow") stay in the conversation, where their scope is chosen;
 - a finished-turn card stays whole for four seconds, then shrinks to a small
   pill so it does not cover the conversation you moved on to;
 - opening that Session by any route (a card, the session tree, a shortcut)

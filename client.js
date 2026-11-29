@@ -71,6 +71,8 @@ window.__ModuleLoader__.load({
       'Needs a choice': 'Needs a choice',
       'Finished': 'Finished',
       'Open session': 'Jump to session',
+      'Allow once': 'Allow once',
+      Reject: 'Reject',
       Tool: 'Tool',
       'Dismiss': 'Dismiss',
       'Expand': 'Expand',
@@ -122,6 +124,8 @@ window.__ModuleLoader__.load({
       'Needs a choice': '等待选择',
       'Finished': '已完成',
       'Open session': '跳转会话',
+      'Allow once': '允许一次',
+      Reject: '拒绝',
       Tool: '工具',
       'Dismiss': '关闭',
       'Expand': '展开',
@@ -562,7 +566,15 @@ window.__ModuleLoader__.load({
         const before = previous?.get?.(sessionId);
         const kind = interactionKind(current);
         if (kind !== null && interactionKey(current) !== interactionKey(before)) {
-          cards.push({ sessionId, kind, hint: cardHint(current, kind), lines: pendingLines(current) });
+          const pending = current.pendingInteraction;
+          cards.push({
+            sessionId,
+            kind,
+            hint: cardHint(current, kind),
+            lines: pendingLines(current),
+            pendingKey: String(pending?.key ?? ''),
+            answerable: pending?.answerable !== false && typeof pending?.answer === 'function',
+          });
           continue;
         }
         if (before?.running === true && current.running === false) {
@@ -630,6 +642,8 @@ window.__ModuleLoader__.load({
             title: entry.title ?? '',
             hint: entry.hint ?? '',
             lines: Array.isArray(entry.lines) ? Object.freeze(entry.lines.filter((line) => typeof line === 'string')) : Object.freeze([]),
+            pendingKey: typeof entry.pendingKey === 'string' ? entry.pendingKey : '',
+            answerable: entry.answerable === true,
             phase: 'full',
             at: Date.now(),
           }));
@@ -750,6 +764,36 @@ window.__ModuleLoader__.load({
         }
         store.clear();
       };
+    }
+
+    /**
+     * Settle an approval the way its own composer does: through the pending
+     * object the framework published, never by re-implementing the protocol.
+     * The card is retired right away; the Session status change confirms it.
+     * Only the two decisions an inline card may take are offered — a persistent
+     * "always allow" stays in the conversation, where its scope is chosen.
+     */
+    function answerApproval(ctx, store, card, decision) {
+      if (decision !== 'allowed-once' && decision !== 'rejected') return;
+      try {
+        const status = runtimeService(ctx, 'uiSession')?.sessionStatus?.getSnapshot?.()?.get?.(card.sessionId);
+        const pending = status?.pendingInteraction;
+        if (!pending || pending.kind !== 'approval') {
+          store.dismiss(card.sessionId, 'approval');
+          return;
+        }
+        if (typeof pending.answer !== 'function' || pending.answerable === false) {
+          store.dismiss(card.sessionId, 'approval');
+          return;
+        }
+        const settled = pending.answer(decision);
+        if (settled && typeof settled.catch === 'function') {
+          settled.catch((error) => console.warn('[sound-alerts] the approval could not be sent', error));
+        }
+      } catch (error) {
+        console.warn('[sound-alerts] the approval could not be sent', error);
+      }
+      store.dismiss(card.sessionId, 'approval');
     }
 
     /* --------------------------- session status diff ------------------------- */
@@ -1313,6 +1357,30 @@ window.__ModuleLoader__.load({
       whiteSpace: 'nowrap',
     };
 
+    const cardDecisionStyle = {
+      pointerEvents: 'auto',
+      border: '1px solid transparent',
+      borderRadius: 6,
+      padding: '3px 10px',
+      fontSize: 12,
+      fontWeight: 600,
+      cursor: 'pointer',
+      color: 'var(--dsw-alias-bg-base)',
+      background: 'var(--dsw-alias-brand-primary)',
+    };
+
+    const cardRejectStyle = {
+      pointerEvents: 'auto',
+      border: '1px solid var(--dsw-alias-border-l1)',
+      borderRadius: 6,
+      padding: '3px 10px',
+      fontSize: 12,
+      fontWeight: 500,
+      cursor: 'pointer',
+      color: 'var(--dsw-alias-label-secondary)',
+      background: 'transparent',
+    };
+
     const cardFooterStyle = {
       display: 'flex',
       alignItems: 'center',
@@ -1450,7 +1518,7 @@ window.__ModuleLoader__.load({
       return lines.length > 0 ? lines.join('\n') : tr('Details are shown in the conversation.');
     }
 
-    function AlertCard({ card, detail, expanded, onToggleExpand, onOpen, onDismiss }) {
+    function AlertCard({ card, detail, expanded, onToggleExpand, onOpen, onDismiss, onAnswer }) {
       const title = card.title !== '' ? card.title : tr('Session alerts');
       const glyphStyle = { ...cardGlyphStyle, background: CARD_KIND_COLORS[card.kind] ?? 'var(--dsw-alias-label-secondary)' };
       const openLabel = `${tr('Open session')}: ${title}`;
@@ -1499,6 +1567,22 @@ window.__ModuleLoader__.load({
           ? h('div', { style: cardExpandedStyle, onClick: (event) => event.stopPropagation() }, cardExpandText(card))
           : null,
         h('div', { style: cardFooterStyle },
+          card.kind === 'approval' && card.answerable !== false && typeof onAnswer === 'function'
+            ? [
+              h('button', {
+                type: 'button',
+                style: cardDecisionStyle,
+                'data-sound-alerts-answer': 'allowed-once',
+                onClick: () => onAnswer('allowed-once'),
+              }, tr('Allow once')),
+              h('button', {
+                type: 'button',
+                style: cardRejectStyle,
+                'data-sound-alerts-answer': 'rejected',
+                onClick: () => onAnswer('rejected'),
+              }, tr('Reject')),
+            ]
+            : null,
           h('button', {
             type: 'button',
             style: cardActionStyle,
@@ -1541,7 +1625,7 @@ window.__ModuleLoader__.load({
      * *when* a card exists lives in the card engine, so this component cannot
      * affect the chimes.
      */
-    function CardHost({ store, openSession }) {
+    function CardHost({ store, openSession, onAnswer }) {
       const [revision, setRevision] = React.useState(0);
       const [expanded, setExpanded] = React.useState(null);
       React.useEffect(() => subscribeSettings(() => setRevision((value) => value + 1)), []);
@@ -1576,6 +1660,7 @@ window.__ModuleLoader__.load({
           onToggleExpand: () => setExpanded(expanded === card.id ? null : card.id),
           onOpen: () => open(card.sessionId),
           onDismiss: () => dismiss(card.sessionId, card.kind),
+          onAnswer: onAnswer ? (decision) => onAnswer(card, decision) : undefined,
         })),
         overflow > 0
           ? h('div', { style: { ...cardPillStyle, color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, `+${overflow}`)
@@ -1780,7 +1865,13 @@ window.__ModuleLoader__.load({
           name: 'shell.overlay',
           id: 'sound-alerts-cards',
           order: 40,
-        }, () => (cardStore ? h(CardHost, { store: cardStore, openSession }) : null))), 'sound-alerts: card layer');
+        }, () => (cardStore
+          ? h(CardHost, {
+            store: cardStore,
+            openSession,
+            onAnswer: (card, decision) => answerApproval(ctx, cardStore, card, decision),
+          })
+          : null))), 'sound-alerts: card layer');
         ctx.effect(() => slots.inject('settings.section', () => slots.register({
           name: 'settings.section',
           id: 'sound-alerts',
