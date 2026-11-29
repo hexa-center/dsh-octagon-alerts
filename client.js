@@ -33,6 +33,21 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
+    /*
+     * Cards portal into `document.body` like the host's own overlays: the frame
+     * overlay lives inside a click-through layer whose entry root also sits
+     * under the window chrome, and base.css only un-drags `body > :not(#root)`.
+     * A portal keeps the cards clickable wherever the chrome puts a drag row,
+     * without mounting anything but our own cards. The inline fallback keeps a
+     * host without react-dom (and the unit harness) working unchanged.
+     */
+    const ReactDOM = (() => {
+      try {
+        return require('react-dom');
+      } catch {
+        return undefined;
+      }
+    })();
 
     const LOCALE_NS = 'soundAlerts';
     const STORAGE_KEY = 'dsh:sound-alerts:settings:v1';
@@ -1298,7 +1313,7 @@ window.__ModuleLoader__.load({
 
     const cardLayerStyle = {
       position: 'fixed',
-      top: 48,
+      top: 'var(--dsh-frame-overlay-top, 48px)',
       right: 16,
       zIndex: 30,
       display: 'flex',
@@ -1625,6 +1640,19 @@ window.__ModuleLoader__.load({
      * *when* a card exists lives in the card engine, so this component cannot
      * affect the chimes.
      */
+    /** Put a card stack on `document.body` when the host ships react-dom. */
+    function portalToBody(content) {
+      try {
+        if (content && typeof document !== 'undefined' && document.body
+          && typeof ReactDOM?.createPortal === 'function') {
+          return ReactDOM.createPortal(content, document.body);
+        }
+      } catch (error) {
+        console.warn('[sound-alerts] cards stay in the frame overlay', error);
+      }
+      return content;
+    }
+
     function CardHost({ store, openSession, onAnswer }) {
       const [revision, setRevision] = React.useState(0);
       const [expanded, setExpanded] = React.useState(null);
@@ -1641,17 +1669,17 @@ window.__ModuleLoader__.load({
       };
       const dismiss = (sessionId, kind) => store.dismiss(sessionId, kind);
       if (stack === 'merged') {
-        return h('div', { style: cardLayerStyle, role: 'region', 'aria-label': tr('Session alerts'), 'data-sound-alerts-cards': 'merged' },
+        return portalToBody(h('div', { style: cardLayerStyle, role: 'region', 'aria-label': tr('Session alerts'), 'data-sound-alerts-cards': 'merged' },
           h(MergedCard, {
             cards,
             detail,
             onOpen: () => open(cards[cards.length - 1]?.sessionId),
             onDismiss: () => store.clear(),
-          }));
+          })));
       }
       const visible = stack === 'latest' ? cards.slice(-1) : cards.slice(-CARD_MAX_VISIBLE);
       const overflow = cards.length - visible.length;
-      return h('div', { style: cardLayerStyle, role: 'region', 'aria-label': tr('Session alerts'), 'data-sound-alerts-cards': String(cards.length) },
+      return portalToBody(h('div', { style: cardLayerStyle, role: 'region', 'aria-label': tr('Session alerts'), 'data-sound-alerts-cards': String(cards.length) },
         visible.map((card) => h(AlertCard, {
           key: card.id,
           card,
@@ -1664,7 +1692,7 @@ window.__ModuleLoader__.load({
         })),
         overflow > 0
           ? h('div', { style: { ...cardPillStyle, color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, `+${overflow}`)
-          : null);
+          : null));
     }
 
     /* ------------------------- settings page and rows ----------------------- */

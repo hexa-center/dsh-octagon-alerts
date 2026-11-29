@@ -47,7 +47,9 @@ Card detail is configurable — *minimal* (title, kind and the request line), *m
 first pending line and the time) or *detailed* (plus an expander with the
 read-only request text). With several Sessions waiting you can show one card per
 Session (up to three), merge them into one, or keep only the newest. The
-expanded text is read-only on purpose: the interactive question form belongs to
+The cards portal beside `#root` the way the host's own overlays do, so they stay
+clickable on top of the window chrome (an in-frame overlay sits under a drag row
+on macOS). The expanded text is read-only on purpose: the interactive question form belongs to
 the core question UI, so the card only points at it instead of re-implementing
 the answer flow.
 
