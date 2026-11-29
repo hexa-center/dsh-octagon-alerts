@@ -71,6 +71,7 @@ window.__ModuleLoader__.load({
       'Needs a choice': 'Needs a choice',
       'Finished': 'Finished',
       'Open session': 'Open session',
+      Tool: 'Tool',
       'Dismiss': 'Dismiss',
       'Expand': 'Expand',
       'Collapse': 'Collapse',
@@ -121,6 +122,7 @@ window.__ModuleLoader__.load({
       'Needs a choice': '等待选择',
       'Finished': '已完成',
       'Open session': '打开会话',
+      Tool: '工具',
       'Dismiss': '关闭',
       'Expand': '展开',
       'Collapse': '收起',
@@ -513,11 +515,19 @@ window.__ModuleLoader__.load({
       return lines;
     }
 
-    /** The one-line hint under the card title; the detailed level expands it. */
+    /**
+     * The one-line hint under the card title. A reason reads better than a bare
+     * tool name, so the reason wins and the tool is labelled when it is all we
+     * were given; the detailed level expands the full request instead.
+     */
     function cardHint(status, kind) {
       if (kind === 'done') return '';
-      const lines = pendingLines(status);
-      return firstLineOf(lines[0] ?? '');
+      const pending = status?.pendingInteraction;
+      const reason = firstLineOf(pending?.displayReason ?? pending?.reason);
+      if (reason !== '') return reason;
+      const tool = firstLineOf(pending?.toolName);
+      if (tool !== '') return `${tr('Tool')}: ${tool}`;
+      return firstLineOf(pending?.question ?? pending?.prompt ?? '');
     }
 
     /**
@@ -1275,22 +1285,58 @@ window.__ModuleLoader__.load({
       color: 'var(--dsw-alias-bg-base)',
     };
 
-    const cardTitleButtonStyle = {
+    const cardTitleStyle = {
       flex: '1 1 auto',
       minWidth: 0,
-      padding: 0,
-      margin: 0,
-      border: 'none',
-      background: 'transparent',
-      font: 'inherit',
       fontSize: 13,
       fontWeight: 600,
       lineHeight: '18px',
       color: 'var(--dsw-alias-label-primary)',
-      textAlign: 'left',
       overflow: 'hidden',
       textOverflow: 'ellipsis',
       whiteSpace: 'nowrap',
+    };
+
+    const cardFooterStyle = {
+      display: 'flex',
+      alignItems: 'center',
+      gap: 6,
+      marginTop: 6,
+    };
+
+    const cardActionStyle = {
+      padding: '0 10px',
+      height: 26,
+      borderRadius: 7,
+      border: '1px solid var(--dsw-alias-border-l1)',
+      background: 'var(--dsw-alias-bg-layer-2)',
+      color: 'var(--dsw-alias-label-primary)',
+      fontSize: 12,
+      outlineOffset: 2,
+      cursor: 'pointer',
+    };
+
+    const cardPillTitleStyle = {
+      flex: '1 1 auto',
+      minWidth: 0,
+      fontSize: 12,
+      color: 'var(--dsw-alias-label-primary)',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      whiteSpace: 'nowrap',
+    };
+
+    const cardPillActionStyle = {
+      flex: 'none',
+      width: 20,
+      height: 20,
+      padding: 0,
+      border: 'none',
+      borderRadius: 6,
+      background: 'transparent',
+      color: 'var(--dsw-alias-brand-primary)',
+      fontSize: 13,
+      lineHeight: '20px',
       outlineOffset: 2,
       cursor: 'pointer',
     };
@@ -1391,16 +1437,19 @@ window.__ModuleLoader__.load({
     function AlertCard({ card, detail, expanded, onToggleExpand, onOpen, onDismiss }) {
       const title = card.title !== '' ? card.title : tr('Session alerts');
       const glyphStyle = { ...cardGlyphStyle, background: CARD_KIND_COLORS[card.kind] ?? 'var(--dsw-alias-label-secondary)' };
+      const openLabel = `${tr('Open session')}: ${title}`;
       if (card.phase === 'compact') {
         return h('div', { style: cardPillStyle, 'data-sound-alerts-card': 'compact', 'data-session-id': card.sessionId },
           h('span', { style: { ...glyphStyle, width: 14, height: 14, fontSize: 10, lineHeight: '14px' } }, CARD_KIND_GLYPHS[card.kind] ?? '•'),
+          h('span', { style: cardPillTitleStyle, title }, title),
           h('button', {
             type: 'button',
-            style: { ...cardTitleButtonStyle, flex: '1 1 auto', fontSize: 12, fontWeight: 500 },
-            'aria-label': `${tr('Open session')}: ${title}`,
+            style: cardPillActionStyle,
+            'aria-label': openLabel,
             title: tr('Open session'),
+            'data-sound-alerts-open': 'compact',
             onClick: onOpen,
-          }, title),
+          }, '↗'),
           h('button', {
             type: 'button',
             style: { ...cardCloseStyle, width: 16, height: 16, lineHeight: '16px' },
@@ -1412,13 +1461,7 @@ window.__ModuleLoader__.load({
       return h('div', { style: alertCardStyle, 'data-sound-alerts-card': card.kind, 'data-session-id': card.sessionId },
         h('div', { style: cardHeadStyle },
           h('span', { style: glyphStyle }, CARD_KIND_GLYPHS[card.kind] ?? '•'),
-          h('button', {
-            type: 'button',
-            style: cardTitleButtonStyle,
-            'aria-label': `${tr('Open session')}: ${title}`,
-            title: tr('Open session'),
-            onClick: onOpen,
-          }, title),
+          h('span', { style: cardTitleStyle, title }, title),
           h('button', {
             type: 'button',
             style: cardCloseStyle,
@@ -1438,7 +1481,15 @@ window.__ModuleLoader__.load({
           : null,
         detail === 'detailed' && expanded === true
           ? h('div', { style: cardExpandedStyle, onClick: (event) => event.stopPropagation() }, cardExpandText(card))
-          : null);
+          : null,
+        h('div', { style: cardFooterStyle },
+          h('button', {
+            type: 'button',
+            style: cardActionStyle,
+            'aria-label': openLabel,
+            'data-sound-alerts-open': card.kind,
+            onClick: onOpen,
+          }, tr('Open session'))));
     }
 
     function MergedCard({ cards, detail, onOpen, onDismiss }) {
@@ -1450,7 +1501,7 @@ window.__ModuleLoader__.load({
       return h('div', { style: alertCardStyle, 'data-sound-alerts-card': 'merged' },
         h('div', { style: cardHeadStyle },
           h('span', { style: { ...cardGlyphStyle, background: 'var(--dsw-alias-brand-primary)' } }, String(cards.length)),
-          h('span', { style: { ...cardTitleButtonStyle, overflow: 'hidden' } }, tr('Waiting for you')),
+          h('span', { style: cardTitleStyle }, tr('Waiting for you')),
           h('button', {
             type: 'button',
             style: cardCloseStyle,
@@ -1458,7 +1509,15 @@ window.__ModuleLoader__.load({
             title: tr('Dismiss'),
             onClick: onDismiss,
           }, '×')),
-        h('div', { style: cardHintStyle }, summary));
+        detail !== 'minimal' ? h('div', { style: cardHintStyle }, summary) : null,
+        h('div', { style: cardFooterStyle },
+          h('button', {
+            type: 'button',
+            style: cardActionStyle,
+            'aria-label': tr('Open session'),
+            'data-sound-alerts-open': 'merged',
+            onClick: onOpen,
+          }, tr('Open session'))));
     }
 
     /**
@@ -1744,6 +1803,14 @@ window.__ModuleLoader__.load({
         pendingLines,
         cardHint,
         startCardEngine,
+        renderCard: (card, detail = 'medium') => h(AlertCard, {
+          card,
+          detail,
+          expanded: false,
+          onToggleExpand: () => {},
+          onOpen: () => {},
+          onDismiss: () => {},
+        }),
       };
     }
 

@@ -821,7 +821,7 @@ test('a card appears for a Session you are not looking at', () => {
   assert.equal(cards.length, 1, 'one card for the one waiting Session');
   assert.equal(cards[0].kind, 'approval');
   assert.equal(cards[0].title, 'Fix the build', 'the card is titled with the Session title');
-  assert.equal(cards[0].hint, 'bash', 'the first pending line is the hint');
+  assert.equal(cards[0].hint, 'Run the test suite', 'the reason is the hint');
   assert.equal(cards[0].phase, 'full');
   harness.dispose();
 });
@@ -877,17 +877,41 @@ test('opening that Session by any route retires its cards', () => {
   harness.dispose();
 });
 
-test('the card title opens the Session and dismisses the card', () => {
+test('an explicit Open session button navigates and dismisses the card', () => {
   const harness = applyFresh();
   harness.setById('s1', { id: 's1', displayTitle: 'Fix the build', retainedBy: {} });
   harness.publish(new Map([['s1', pendingApproval()]]));
   const tree = expand(renderCards(harness));
-  const title = findNode(tree, 'aria-label', 'Open session: Fix the build');
-  assert.ok(title, 'the card title is a button');
-  title.props.onClick();
-  assert.deepEqual(harness.opened, ['s1'], 'the click navigates');
+  const card = findNode(tree, 'data-sound-alerts-card', 'approval');
+  const head = card.children.filter(Boolean)[0];
+  assert.equal(head.children.filter(Boolean)[1].type, 'span', 'the title itself is plain text');
+  assert.equal(head.children.filter(Boolean)[1].children[0], 'Fix the build');
+  const open = findNode(card, 'data-sound-alerts-open', 'approval');
+  assert.ok(open, 'the card carries a dedicated Open session button');
+  assert.equal(open.children[0], 'Open session');
+  assert.equal(open.props['aria-label'], 'Open session: Fix the build');
+  open.props.onClick();
+  assert.deepEqual(harness.opened, ['s1'], 'the button navigates');
   assert.deepEqual(hook.cards(), [], 'and retires the card');
   harness.dispose();
+});
+
+test('the shrunken pill keeps a way to open its Session', () => {
+  const pill = expand(hook.renderCard({
+    id: 's1:done',
+    sessionId: 's1',
+    kind: 'done',
+    title: 'Fix the build',
+    hint: '',
+    lines: [],
+    phase: 'compact',
+    at: 0,
+  }));
+  assert.equal(pill.props['data-sound-alerts-card'], 'compact');
+  const open = findNode(pill, 'data-sound-alerts-open', 'compact');
+  assert.ok(open, 'the pill still navigates');
+  assert.equal(open.children[0], '↗');
+  assert.equal(open.props['aria-label'], 'Open session: Fix the build');
 });
 
 test('the detail level decides how much a card shows', () => {
@@ -897,12 +921,12 @@ test('the detail level decides how much a card shows', () => {
 
   hook.setCardDetail('minimal');
   let card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'approval');
-  assert.deepEqual(card.children.filter(Boolean).length, 2, 'the minimal card is the head and the kind line only');
+  assert.deepEqual(card.children.filter(Boolean).length, 3, 'the minimal card is the head, the kind line and the open button');
   assert.equal(findNode(card, 'aria-expanded'), null, 'nothing to expand');
 
   hook.setCardDetail('detailed');
   card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'approval');
-  assert.deepEqual(card.children.filter(Boolean).length, 4, 'the detailed card adds the hint and the expander');
+  assert.deepEqual(card.children.filter(Boolean).length, 5, 'the detailed card adds the hint and the expander');
   const expander = findNode(card, 'aria-expanded');
   assert.equal(expander.children[0], 'Expand');
   assert.equal(expander.props['aria-expanded'], 'false');
