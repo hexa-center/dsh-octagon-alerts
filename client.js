@@ -512,6 +512,18 @@ window.__ModuleLoader__.load({
       if (Array.isArray(pending.options)) {
         for (const option of pending.options) push(typeof option === 'string' ? option : option?.label);
       }
+      // A question card owns a batch of `AskUserQuestionItem`s rather than the
+      // flat approval fields above, so the prompt reads first and each option
+      // follows on its own line.
+      const questions = Array.isArray(pending.questions) ? pending.questions : [];
+      for (const item of questions) {
+        if (!item) continue;
+        push(item.question);
+        push(item.detail);
+        if (Array.isArray(item.options)) {
+          for (const option of item.options) push(typeof option === 'string' ? option : option?.label);
+        }
+      }
       return lines;
     }
 
@@ -523,6 +535,10 @@ window.__ModuleLoader__.load({
     function cardHint(status, kind) {
       if (kind === 'done') return '';
       const pending = status?.pendingInteraction;
+      // A question names itself in its batch; that title is the most useful
+      // line the card can show, so it outranks the flat approval fields.
+      const question = firstLineOf(pending?.questions?.[0]?.question);
+      if (question !== '') return question;
       const reason = firstLineOf(pending?.displayReason ?? pending?.reason);
       if (reason !== '') return reason;
       const tool = firstLineOf(pending?.toolName);
@@ -1470,7 +1486,7 @@ window.__ModuleLoader__.load({
             onClick: onDismiss,
           }, '×')),
         h('div', { style: { ...cardKindStyle, color: CARD_KIND_COLORS[card.kind] ?? 'var(--dsw-alias-label-secondary)' } }, cardKindLabel(card.kind)),
-        detail !== 'minimal' && card.hint !== '' ? h('div', { style: cardHintStyle }, card.hint) : null,
+        card.hint !== '' ? h('div', { style: cardHintStyle }, card.hint) : null,
         detail === 'detailed'
           ? h('button', {
             type: 'button',
@@ -1803,10 +1819,10 @@ window.__ModuleLoader__.load({
         pendingLines,
         cardHint,
         startCardEngine,
-        renderCard: (card, detail = 'medium') => h(AlertCard, {
+        renderCard: (card, detail = 'medium', expanded = false) => h(AlertCard, {
           card,
           detail,
-          expanded: false,
+          expanded,
           onToggleExpand: () => {},
           onOpen: () => {},
           onDismiss: () => {},

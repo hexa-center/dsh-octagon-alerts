@@ -29,13 +29,16 @@ When a Session that is **not** the one you are reading asks for something, a
 card appears in the top-right corner of the window, next to the chime:
 
 - it names the Session and why it is waiting (approval, choice, or finished);
-- the title is a button — clicking it opens that Session and retires the card;
+- it carries the request itself: the question text for a choice, the reason (or
+  the tool, when there is none) for an approval;
+- an **Open session** button (and the `↗` on a shrunken pill) opens that Session
+  and retires the card;
 - a finished-turn card stays whole for four seconds, then shrinks to a small
   pill so it does not cover the conversation you moved on to;
 - opening that Session by any route (a card, the session tree, a shortcut)
   retires its card, and the Session you are currently reading never gets one.
 
-Card detail is configurable — *minimal* (title and reason), *medium* (plus the
+Card detail is configurable — *minimal* (title, kind and the request line), *medium* (plus the
 first pending line and the time) or *detailed* (plus an expander with the
 read-only request text). With several Sessions waiting you can show one card per
 Session (up to three), merge them into one, or keep only the newest. The

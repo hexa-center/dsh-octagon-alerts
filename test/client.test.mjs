@@ -839,13 +839,17 @@ test('a question gets its own card and a subagent never does', () => {
   harness.setById('q1', { id: 'q1', displayTitle: 'Pick a plan', retainedBy: {} });
   harness.setById('sub1', { id: 'sub1', displayTitle: 'Helper', retainedBy: {}, origin: 'subagent' });
   harness.publish(new Map([
-    ['q1', status({ running: true, pendingInteraction: { kind: 'question', key: 'question:1', question: 'Which plan?' } })],
+    ['q1', status({ running: true, pendingInteraction: { kind: 'question', key: 'question:1', questions: [{ id: 'a', question: 'Which plan?', options: [{ label: 'Keep it' }] }] } })],
     ['sub1', pendingApproval()],
   ]));
   const cards = hook.cards();
   assert.equal(cards.length, 1, 'the subagent stays silent');
   assert.equal(cards[0].kind, 'question');
-  assert.equal(cards[0].hint, 'Which plan?');
+  assert.equal(cards[0].hint, 'Which plan?', 'the question itself titles the card');
+  assert.deepEqual(cards[0].lines, ['Which plan?', 'Keep it'], 'the options are there for the expanded view');
+  const card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'question');
+  assert.equal(findAll(card, 'data-sound-alerts-card').length, 1);
+  assert.deepEqual(card.children.filter(Boolean)[2].children, ['Which plan?'], 'the title shows even at the minimal level');
   harness.dispose();
 });
 
@@ -921,15 +925,19 @@ test('the detail level decides how much a card shows', () => {
 
   hook.setCardDetail('minimal');
   let card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'approval');
-  assert.deepEqual(card.children.filter(Boolean).length, 3, 'the minimal card is the head, the kind line and the open button');
+  assert.deepEqual(card.children.filter(Boolean).length, 4, 'the minimal card is the head, the kind line, the hint and the open button');
   assert.equal(findNode(card, 'aria-expanded'), null, 'nothing to expand');
 
   hook.setCardDetail('detailed');
   card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'approval');
-  assert.deepEqual(card.children.filter(Boolean).length, 5, 'the detailed card adds the hint and the expander');
+  assert.deepEqual(card.children.filter(Boolean).length, 5, 'the detailed card adds the expander before the open button');
   const expander = findNode(card, 'aria-expanded');
   assert.equal(expander.children[0], 'Expand');
   assert.equal(expander.props['aria-expanded'], 'false');
+  const opened = expand(hook.renderCard(hook.cards()[0], 'detailed', true));
+  assert.deepEqual(opened.children.filter(Boolean).length, 6, 'expanding adds the read-only panel');
+  assert.equal(findNode(opened, 'aria-expanded').children[0], 'Collapse');
+  assert.equal(opened.children.filter(Boolean)[4].children[0], 'bash\nRun the test suite', 'the panel lists the request as plain text');
   hook.setCardDetail('medium');
   harness.dispose();
 });
