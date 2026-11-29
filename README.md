@@ -38,12 +38,6 @@ card appears in the top-right corner of the window, next to the chime:
   uses, so the decision reaches the Host exactly once. A request that is already
   settled, or one that offers no decision path, shows no buttons. Persistent
   grants ("always allow") stay in the conversation, where their scope is chosen;
-- a choice can be answered in place as well: each option is a button (a
-  single-select question settles on the click, a multi-select one waits for
-  **Submit**), and a text field below carries a free-form answer. The batch is
-  handed to the request's own `answer()` channel, so it reaches Host the same
-  way the composer's would. A plan review keeps its own approve/decline slot in
-  the conversation instead;
 - a finished-turn card stays whole for four seconds, then shrinks to a small
   pill so it does not cover the conversation you moved on to;
 - opening that Session by any route (a card, the session tree, a shortcut)
@@ -52,11 +46,10 @@ card appears in the top-right corner of the window, next to the chime:
   already lists every waiting Session, and closing the panel brings the cards
   straight back.
 
-Card detail is configurable — *minimal* (title, kind and the actions, no answer
-form), *medium* (plus one line naming what is being asked and the answer form)
-or *detailed* (plus an expander with the read-only request text). The expander
-names the question and the tool and never echoes the answer options; those only
-appear as buttons in the answer form. With several Sessions waiting you can show one card per
+Card detail is configurable — *minimal* (title, kind and the actions), *medium* (plus one
+line naming what is being asked) or *detailed* (plus an expander with the
+read-only request text). The expander names the question and the tool, never the
+answer options: those belong to the conversation. With several Sessions waiting you can show one card per
 Session (up to three), merge them into one, or keep only the newest. The cards
 mount on `document.body` so they stay clickable over the window chrome (an
 in-frame overlay sits under a drag row on macOS). The expanded text is read-only
