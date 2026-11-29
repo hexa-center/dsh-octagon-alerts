@@ -1308,6 +1308,31 @@ window.__ModuleLoader__.load({
 
     /* -------------------------------- cards UI ------------------------------ */
 
+    /*
+     * The completion countdown: a ring that starts green and drains along the
+     * card's own rounded border until the card shrinks to a pill. Animating a
+     * registered custom property is the only way to move a conic gradient
+     * smoothly, so the keyframes live in one injected stylesheet.
+     */
+    const COUNTDOWN_CSS = [
+      '@property --sound-alerts-countdown { syntax: "<percentage>"; inherits: false; initial-value: 100%; }',
+      '@keyframes sound-alerts-countdown { from { --sound-alerts-countdown: 100%; } to { --sound-alerts-countdown: 0%; } }',
+    ].join('\n');
+
+    const countdownRingStyle = {
+      position: 'absolute',
+      inset: 0,
+      borderRadius: 'inherit',
+      padding: 2,
+      pointerEvents: 'none',
+      background: 'conic-gradient(from -90deg, var(--dsw-alias-state-success-primary) var(--sound-alerts-countdown), transparent 0)',
+      WebkitMask: 'linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0)',
+      WebkitMaskComposite: 'xor',
+      mask: 'linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0)',
+      maskComposite: 'exclude',
+      animation: 'sound-alerts-countdown 4s linear forwards',
+    };
+
     const cardLayerStyle = {
       position: 'fixed',
       top: 'calc(var(--dsh-frame-overlay-top, 48px) + 20px)',
@@ -1554,7 +1579,12 @@ window.__ModuleLoader__.load({
             onClick: onDismiss,
           }, '×'));
       }
-      return h('div', { style: alertCardStyle, 'data-sound-alerts-card': card.kind, 'data-session-id': card.sessionId },
+      return h('div', {
+        style: card.kind === 'done' ? { ...alertCardStyle, position: 'relative' } : alertCardStyle,
+        'data-sound-alerts-card': card.kind,
+        'data-session-id': card.sessionId,
+      },
+        card.kind === 'done' ? h('span', { style: countdownRingStyle, 'aria-hidden': 'true', 'data-sound-alerts-ring': 'countdown' }) : null,
         h('div', { style: cardHeadStyle },
           h('span', { style: glyphStyle }, CARD_KIND_GLYPHS[card.kind] ?? '•'),
           h('span', { style: cardTitleStyle, title }, title),
@@ -2036,6 +2066,23 @@ window.__ModuleLoader__.load({
           boundTranslate = null;
         }
       }
+
+      ctx.effect(() => {
+        const styles = runtimeService(ctx, 'styles');
+        if (typeof styles?.insert === 'function') {
+          try {
+            return styles.insert(COUNTDOWN_CSS);
+          } catch {
+            /* fall through to a plain style tag */
+          }
+        }
+        if (typeof document === 'undefined' || !document.head) return () => {};
+        const el = document.createElement('style');
+        el.setAttribute('data-sound-alerts-styles', 'countdown');
+        el.textContent = COUNTDOWN_CSS;
+        document.head.appendChild(el);
+        return () => el.remove();
+      }, 'sound-alerts: countdown styles');
 
       settings = readSettings();
       ctx.effect(() => primeAudioOnGesture(), 'sound-alerts: audio unlock');

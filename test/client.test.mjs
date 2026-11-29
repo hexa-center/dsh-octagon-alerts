@@ -1000,6 +1000,29 @@ test('a question card never offers an allow or reject button', () => {
   harness.dispose();
 });
 
+test('a completion card drains a green ring along its border', () => {
+  const harness = applyFresh();
+  harness.setById('d1', { id: 'd1', displayTitle: 'Build', retainedBy: {} });
+  harness.publish(new Map([['d1', status({ running: true })]]));
+  harness.publish(new Map([['d1', status({ running: false })]]));
+  const card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'done');
+  const ring = findNode(card, 'data-sound-alerts-ring', 'countdown');
+  assert.ok(ring, 'the countdown ring is drawn');
+  assert.equal(card.props.style.position, 'relative', 'the ring has a positioning context');
+  assert.match(ring.props.style.animation, /sound-alerts-countdown 4s linear forwards/);
+  assert.match(ring.props.style.background, /--dsw-alias-state-success-primary/, 'it starts green');
+  harness.dispose();
+});
+
+test('only the completion card counts down', () => {
+  const harness = applyFresh();
+  harness.setById('s1', { id: 's1', displayTitle: 'Risky', retainedBy: {} });
+  harness.publish(new Map([['s1', status({ running: true, pendingInteraction: { kind: 'approval', key: 'approval:9', toolName: 'write', answerable: true, answer() {} } })]]));
+  const card = findNode(expand(renderCards(harness)), 'data-sound-alerts-card', 'approval');
+  assert.equal(findAll(card, 'data-sound-alerts-ring').length, 0, 'waiting cards do not auto-shrink');
+  harness.dispose();
+});
+
 test('the card labels follow the active locale', () => {
   const harness = applyFresh();
   harness.setLocale('zh');

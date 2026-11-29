@@ -39,7 +39,9 @@ card appears in the top-right corner of the window, next to the chime:
   settled, or one that offers no decision path, shows no buttons. Persistent
   grants ("always allow") stay in the conversation, where their scope is chosen;
 - a finished-turn card stays whole for four seconds, then shrinks to a small
-  pill so it does not cover the conversation you moved on to;
+  pill so it does not cover the conversation you moved on to. During those four
+  seconds a green ring drains along the card's own border, so the countdown is
+  the border rather than a bar tucked inside it;
 - opening that Session by any route (a card, the session tree, a shortcut)
   retires its card, and the Session you are currently reading never gets one;
 - while the Session panel is on screen no corner card appears at all: the panel
