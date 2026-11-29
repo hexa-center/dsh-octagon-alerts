@@ -278,6 +278,13 @@ function renderPage() {
   return { harness, entry, tree: expand(entry.component({ close() {} })) };
 }
 
+/** Apply the plugin and render its Session panel section. */
+function renderSection(harness) {
+  const entry = harness.registered.find((item) => item.entry.name === 'conversation.session.panel.section');
+  assert.ok(entry, 'the panel section is registered');
+  return entry.component({ presentation: 'docked', dismissOverlay: () => {} });
+}
+
 /** Apply the plugin and render its card layer. */
 function renderCards(harness) {
   const entry = harness.registered.find((item) => item.entry.id === 'sound-alerts-cards');
@@ -1065,5 +1072,70 @@ test('a broken card store cannot stop the chimes', () => {
   assert.doesNotThrow(() => harness.publish(new Map([['s1', pendingApproval()]])));
   assert.ok(startedCount() > before, 'the approval chime still plays when the cards explode');
   detach();
+  harness.dispose();
+});
+
+test('the Session panel section lists every waiting Session and jumps to it', () => {
+  const harness = applyFresh();
+  harness.setById('s1', { id: 's1', displayTitle: 'Fix the build', retainedBy: {} });
+  harness.setById('q1', { id: 'q1', displayTitle: 'Pick a plan', retainedBy: {} });
+  harness.publish(new Map([
+    ['s1', pendingApproval()],
+    ['q1', status({ running: true, pendingInteraction: { kind: 'question', key: 'question:2', questions: [{ id: 'a', question: 'Which plan?' }] } })],
+  ]));
+  const tree = expand(renderSection(harness));
+  const rows = findAll(tree, 'data-sound-alerts-section-open', '1');
+  assert.equal(rows.length, 2, 'one row per waiting Session');
+  assert.equal(rows[0].props['aria-label'], 'Jump to session: Pick a plan', 'the newest row comes first');
+  assert.equal(rows[1].props['aria-label'], 'Jump to session: Fix the build');
+  rows[1].props.onClick();
+  assert.deepEqual(harness.opened, ['s1'], 'the row navigates');
+  assert.deepEqual(hook.cards().map((card) => card.sessionId), ['q1'], 'and only that Session retires');
+  harness.dispose();
+});
+
+test('the panel section disappears while nothing waits', () => {
+  const harness = applyFresh();
+  const entry = harness.registered.find((item) => item.entry.name === 'conversation.session.panel.section');
+  assert.equal(expand(entry.component({ presentation: 'docked', dismissOverlay: () => {} })), null);
+  harness.dispose();
+});
+
+test('a panel row answers an approval in place', () => {
+  const harness = applyFresh();
+  harness.setById('s1', { id: 's1', displayTitle: 'Risky', retainedBy: {} });
+  const answered = [];
+  harness.publish(new Map([['s1', status({
+    running: true,
+    pendingInteraction: {
+      kind: 'approval',
+      key: 'approval:7',
+      toolName: 'write',
+      reason: 'Write the file',
+      answerable: true,
+      answer(decision) {
+        answered.push(decision);
+        return Promise.resolve();
+      },
+    },
+  })]]));
+  const tree = expand(renderSection(harness));
+  const allow = findNode(tree, 'data-sound-alerts-section-answer', 'allowed-once');
+  const reject = findNode(tree, 'data-sound-alerts-section-answer', 'rejected');
+  assert.equal(allow.children[0], 'Allow once');
+  assert.equal(reject.children[0], 'Reject');
+  allow.props.onClick();
+  assert.deepEqual(answered, ['allowed-once'], 'the decision travels through the pending request');
+  assert.deepEqual(hook.cards(), [], 'the row retires with the card');
+  harness.dispose();
+});
+
+test('the panel section title follows the dictionary', () => {
+  const harness = applyFresh();
+  const entry = harness.registered.find((item) => item.entry.name === 'conversation.session.panel.section');
+  assert.equal(entry.entry.id, 'session-alerts');
+  assert.equal(entry.entry.label(), 'Session alerts');
+  harness.setLocale('zh');
+  assert.equal(entry.entry.label(), '会话提醒');
   harness.dispose();
 });

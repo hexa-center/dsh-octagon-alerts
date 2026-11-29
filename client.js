@@ -106,6 +106,8 @@ window.__ModuleLoader__.load({
       'One card per Session': 'One card per Session',
       'One combined card': 'One combined card',
       'Only the newest': 'Only the newest',
+      'Jump': 'Jump',
+      'More waiting': 'More waiting',
     });
     const ZH = Object.freeze({
       'Sound alerts': '音效提醒',
@@ -159,6 +161,8 @@ window.__ModuleLoader__.load({
       'One card per Session': '每个会话一张',
       'One combined card': '合并成一张',
       'Only the newest': '只显示最新',
+      'Jump': '跳转',
+      'More waiting': '还有等待中',
     });
 
     /* ------------------------------- settings ------------------------------- */
@@ -1695,6 +1699,162 @@ window.__ModuleLoader__.load({
           : null));
     }
 
+    /* ---------------------- Session panel section -------------------------- */
+
+    /*
+     * The Session panel draws the title of every section a plugin registers, so
+     * this section is the panel's own home for the same alerts the corner cards
+     * show: one row per Session that needs the human, with the same answer and
+     * jump actions. It renders nothing while no Session waits, and the panel
+     * then hides the title with it.
+     */
+
+    const panelSectionStyle = {
+      display: 'flex',
+      flexDirection: 'column',
+      gap: 2,
+      width: '100%',
+      minWidth: 0,
+    };
+    const panelRowStyle = {
+      display: 'flex',
+      alignItems: 'flex-start',
+      gap: 8,
+      width: '100%',
+      padding: '4px 0',
+      minWidth: 0,
+    };
+    const panelDotStyle = {
+      flex: 'none',
+      width: 8,
+      height: 8,
+      borderRadius: 999,
+      marginTop: 5,
+      background: 'var(--dsw-alias-state-warn-primary)',
+    };
+    const panelBodyStyle = {
+      display: 'flex',
+      flexDirection: 'column',
+      gap: 1,
+      minWidth: 0,
+      flex: '1 1 auto',
+    };
+    const panelTitleStyle = {
+      fontSize: 12,
+      lineHeight: '17px',
+      color: 'var(--dsw-alias-label-primary)',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      whiteSpace: 'nowrap',
+    };
+    const panelMetaStyle = {
+      fontSize: 11,
+      lineHeight: '16px',
+      color: 'var(--dsw-alias-label-secondary)',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      whiteSpace: 'nowrap',
+    };
+    const panelActionsStyle = {
+      flex: 'none',
+      display: 'flex',
+      alignItems: 'center',
+      gap: 4,
+    };
+    const panelActionStyle = {
+      flex: 'none',
+      padding: '1px 6px',
+      borderRadius: 6,
+      border: '1px solid var(--dsw-alias-border-l1)',
+      background: 'transparent',
+      color: 'var(--dsw-alias-label-secondary)',
+      fontSize: 11,
+      lineHeight: '16px',
+      cursor: 'pointer',
+      outlineOffset: 2,
+    };
+    const panelAnswerStyle = {
+      ...panelActionStyle,
+      borderColor: 'var(--dsw-alias-brand-primary)',
+      color: 'var(--dsw-alias-brand-primary)',
+    };
+    const panelMoreStyle = {
+      padding: '4px 0 2px 16px',
+      fontSize: 11,
+      lineHeight: '16px',
+      color: 'var(--dsw-alias-label-secondary)',
+    };
+
+    /** Rows the section shows before it folds the rest into one line. */
+    const PANEL_ROW_LIMIT = 5;
+
+    function AlertsSection({ store, openSession, onAnswer, dismissOverlay }) {
+      const [, setRevision] = React.useState(0);
+      React.useEffect(() => subscribeSettings(() => setRevision((value) => value + 1)), []);
+      const cards = typeof React.useSyncExternalStore === 'function'
+        ? React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+        : store.getSnapshot();
+      if (!cards || cards.length === 0) return null;
+      const newestFirst = cards.slice().reverse();
+      const visible = newestFirst.slice(0, PANEL_ROW_LIMIT);
+      const overflow = newestFirst.length - visible.length;
+      const open = (sessionId) => {
+        try {
+          store.dismissSession(sessionId);
+        } catch (error) {
+          console.warn('[sound-alerts] could not dismiss the alert', error);
+        }
+        try {
+          dismissOverlay?.();
+        } catch (error) {
+          console.warn('[sound-alerts] could not close the panel', error);
+        }
+        openSession?.(sessionId);
+      };
+      return h('div', { style: panelSectionStyle, 'data-sound-alerts-section': String(cards.length) },
+        visible.map((card) => h('div', { key: card.id, style: panelRowStyle },
+          h('span', {
+            style: { ...panelDotStyle, background: CARD_KIND_COLORS[card.kind] ?? panelDotStyle.background },
+            'aria-hidden': 'true',
+          }),
+          h('div', { style: panelBodyStyle },
+            h('span', { style: panelTitleStyle, title: card.title }, card.title || tr('Waiting for you')),
+            h('span', { style: panelMetaStyle, title: card.hint || undefined }, card.hint
+              ? `${tr(CARD_KIND_KEYS[card.kind] ?? 'Waiting for you')} · ${card.hint}`
+              : tr(CARD_KIND_KEYS[card.kind] ?? 'Waiting for you')),
+          ),
+          h('div', { style: panelActionsStyle },
+            card.kind === 'approval' && card.answerable !== false && onAnswer
+              ? [
+                h('button', {
+                  key: 'allow',
+                  type: 'button',
+                  style: panelAnswerStyle,
+                  'data-sound-alerts-section-answer': 'allowed-once',
+                  onClick: () => onAnswer(card, 'allowed-once'),
+                }, tr('Allow once')),
+                h('button', {
+                  key: 'reject',
+                  type: 'button',
+                  style: panelActionStyle,
+                  'data-sound-alerts-section-answer': 'rejected',
+                  onClick: () => onAnswer(card, 'rejected'),
+                }, tr('Reject')),
+              ]
+              : null,
+            h('button', {
+              type: 'button',
+              style: panelActionStyle,
+              'data-sound-alerts-section-open': '1',
+              'aria-label': `${tr('Jump to session')}: ${card.title || tr('Waiting for you')}`,
+              onClick: () => open(card.sessionId),
+            }, tr('Jump')),
+          ))),
+        overflow > 0
+          ? h('div', { style: panelMoreStyle }, tr('More waiting') + `: ${overflow}`)
+          : null);
+    }
+
     /* ------------------------- settings page and rows ----------------------- */
 
     const pageStyle = {
@@ -1900,6 +2060,19 @@ window.__ModuleLoader__.load({
             onAnswer: (card, decision) => answerApproval(ctx, cardStore, card, decision),
           })
           : null))), 'sound-alerts: card layer');
+        ctx.effect(() => slots.inject('conversation.session.panel.section', () => slots.register({
+          name: 'conversation.session.panel.section',
+          id: 'session-alerts',
+          order: 100,
+          label: () => tr('Session alerts'),
+        }, (ownerProps) => (cardStore
+          ? h(AlertsSection, {
+            store: cardStore,
+            openSession,
+            dismissOverlay: ownerProps?.dismissOverlay,
+            onAnswer: (card, decision) => answerApproval(ctx, cardStore, card, decision),
+          })
+          : null))), 'sound-alerts: session panel section');
         ctx.effect(() => slots.inject('settings.section', () => slots.register({
           name: 'settings.section',
           id: 'sound-alerts',

@@ -53,6 +53,23 @@ on macOS). The expanded text is read-only on purpose: the interactive question f
 the core question UI, so the card only points at it instead of re-implementing
 the answer flow.
 
+## Session panel section
+
+The Session panel (the toggle at the right of the Session header) shows a
+**Session alerts** section above the subagents section whenever some Session is
+waiting for you. It is the same alert list as the corner cards, in panel form:
+
+- one row per waiting Session: a kind dot, the Session title, and the reason or
+  question in one line;
+- **Jump** retires that row and opens the Session (it also closes the panel
+  overlay when the panel is floating);
+- an approval row answers in place with **Allow once** or **Reject**, exactly
+  like the card;
+- five rows show at once, the rest fold into a `More waiting: N` line;
+- when nothing waits the section renders nothing and the panel drops its title,
+  so the panel never shows an empty heading. The section ignores the card
+  switch: it is a panel view of who needs you, not an overlay.
+
 The cards and the chimes are separate modules: turning cards off never changes a
 chime, muting never hides a card, and a failing card cannot stop the sound. The
 preferences are stored in `localStorage` under `dsh:sound-alerts:settings:v1`
