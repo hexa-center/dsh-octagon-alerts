@@ -1,7 +1,7 @@
 {
   "name": "@octagon-teams/dsh-octagon-alerts",
   "version": "0.2.1",
-  "description": "Session chimes and corner cards for choice, approval and completion — a DeepSeek Harness client plugin.",
+  "description": "Chimes and corner cards for every Session that needs you — per-moment presets and volume, allow or deny on the card, a wait clock, a panel section, and settings on their own page.",
   "type": "module",
   "license": "MIT",
   "author": "hexa-center",
