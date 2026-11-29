@@ -136,8 +136,25 @@ function makeHarness({ legacyGet = false } = {}) {
       },
     },
   };
+  // The real locale service resolves registered dictionaries at call time, so
+  // the harness does too; otherwise an assertion could compare a key with itself
+  // and a missing translation would still pass.
+  const dictionaries = new Map();
+  let activeLocale = 'en';
   const services = {
-    locale: { register: () => () => {}, bind: () => (key) => key },
+    locale: {
+      register: (namespace, locale, dictionary) => {
+        if (typeof locale === 'object' && dictionary === undefined) {
+          for (const [code, dict] of Object.entries(locale)) {
+            dictionaries.set(code, { ...(dictionaries.get(code) ?? {}), ...dict });
+          }
+          return () => {};
+        }
+        dictionaries.set(locale, { ...(dictionaries.get(locale) ?? {}), ...dictionary });
+        return () => {};
+      },
+      bind: () => (key) => dictionaries.get(activeLocale)?.[key] ?? key,
+    },
     sessions: { list: { getSnapshot: () => ({ ids: Object.keys(byId), byId, phase: 'ready' }) } },
     uiWorkspace: { openSession: (sessionId) => opened.push(sessionId) },
     uiSession,
@@ -163,6 +180,9 @@ function makeHarness({ legacyGet = false } = {}) {
     ctx,
     registered,
     opened,
+    setLocale(locale) {
+      activeLocale = locale;
+    },
     setById(id, summary) {
       byId[id] = summary;
     },
@@ -881,7 +901,7 @@ test('opening that Session by any route retires its cards', () => {
   harness.dispose();
 });
 
-test('an explicit Open session button navigates and dismisses the card', () => {
+test('an explicit Jump to session button navigates and dismisses the card', () => {
   const harness = applyFresh();
   harness.setById('s1', { id: 's1', displayTitle: 'Fix the build', retainedBy: {} });
   harness.publish(new Map([['s1', pendingApproval()]]));
@@ -891,9 +911,9 @@ test('an explicit Open session button navigates and dismisses the card', () => {
   assert.equal(head.children.filter(Boolean)[1].type, 'span', 'the title itself is plain text');
   assert.equal(head.children.filter(Boolean)[1].children[0], 'Fix the build');
   const open = findNode(card, 'data-sound-alerts-open', 'approval');
-  assert.ok(open, 'the card carries a dedicated Open session button');
-  assert.equal(open.children[0], 'Open session');
-  assert.equal(open.props['aria-label'], 'Open session: Fix the build');
+  assert.ok(open, 'the card carries a dedicated Jump to session button');
+  assert.equal(open.children[0], 'Jump to session');
+  assert.equal(open.props['aria-label'], 'Jump to session: Fix the build');
   open.props.onClick();
   assert.deepEqual(harness.opened, ['s1'], 'the button navigates');
   assert.deepEqual(hook.cards(), [], 'and retires the card');
@@ -915,7 +935,17 @@ test('the shrunken pill keeps a way to open its Session', () => {
   const open = findNode(pill, 'data-sound-alerts-open', 'compact');
   assert.ok(open, 'the pill still navigates');
   assert.equal(open.children[0], '↗');
-  assert.equal(open.props['aria-label'], 'Open session: Fix the build');
+  assert.equal(open.props['aria-label'], 'Jump to session: Fix the build');
+});
+
+test('the card labels follow the active locale', () => {
+  const harness = applyFresh();
+  harness.setLocale('zh');
+  const card = expand(hook.renderCard({ id: 'z1', sessionId: 's1', kind: 'approval', title: '检查进程', hint: '写入文件', lines: ['write'], phase: 'full', at: 0 }));
+  assert.equal(card.children.filter(Boolean)[1].children[0], '等待授权', 'the kind line is translated');
+  assert.equal(findNode(card, 'data-sound-alerts-open', 'approval').children[0], '跳转会话');
+  assert.equal(findNode(card, 'data-sound-alerts-open', 'approval').props['aria-label'], '跳转会话: 检查进程');
+  harness.dispose();
 });
 
 test('the detail level decides how much a card shows', () => {

@@ -31,8 +31,8 @@ card appears in the top-right corner of the window, next to the chime:
 - it names the Session and why it is waiting (approval, choice, or finished);
 - it carries the request itself: the question text for a choice, the reason (or
   the tool, when there is none) for an approval;
-- an **Open session** button (and the `↗` on a shrunken pill) opens that Session
-  and retires the card;
+- a **Jump to session** button (and the `↗` on a shrunken pill) opens that
+  Session and retires the card;
 - a finished-turn card stays whole for four seconds, then shrinks to a small
   pill so it does not cover the conversation you moved on to;
 - opening that Session by any route (a card, the session tree, a shortcut)
