@@ -1317,7 +1317,7 @@ window.__ModuleLoader__.load({
 
     const cardLayerStyle = {
       position: 'fixed',
-      top: 'var(--dsh-frame-overlay-top, 48px)',
+      top: 'calc(var(--dsh-frame-overlay-top, 48px) + 4px)',
       right: 16,
       zIndex: 30,
       display: 'flex',
