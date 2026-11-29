@@ -1315,23 +1315,16 @@ window.__ModuleLoader__.load({
 
     /* -------------------------------- cards UI ------------------------------ */
 
-    /*
-     * The corner cards sit where the Session panel sits: same end inset, the
-     * same width range (300-360px, following the aside gutter) and the same
-     * surface, so an alert looks like a piece of that column rather than a
-     * stranger floating over it.
-     */
     const cardLayerStyle = {
       position: 'fixed',
       top: 'var(--dsh-frame-overlay-top, 48px)',
-      right: 8,
+      right: 16,
       zIndex: 30,
       display: 'flex',
       flexDirection: 'column',
-      alignItems: 'stretch',
+      alignItems: 'flex-end',
       gap: 8,
-      width: 'clamp(300px, calc(var(--dsh-chat-aside-gutter, 0px) - 8px), 360px)',
-      maxWidth: 'calc(100vw - 16px)',
+      maxWidth: 'min(320px, calc(100vw - 32px))',
       pointerEvents: 'none',
     };
 
@@ -1340,13 +1333,13 @@ window.__ModuleLoader__.load({
       display: 'flex',
       flexDirection: 'column',
       gap: 4,
-      width: '100%',
+      width: 300,
       maxWidth: '100%',
       padding: '10px 12px',
-      borderRadius: 'var(--dsw-radius-lg)',
+      borderRadius: 10,
       border: '1px solid var(--dsw-alias-border-l1)',
       background: 'var(--dsw-alias-bg-layer-1)',
-      boxShadow: 'var(--dsw-elevation-panel)',
+      boxShadow: '0 8px 24px rgba(0, 0, 0, 0.18)',
       textAlign: 'left',
     };
 
@@ -1512,11 +1505,10 @@ window.__ModuleLoader__.load({
 
     const cardPillStyle = {
       pointerEvents: 'auto',
-      alignSelf: 'flex-end',
       display: 'flex',
       alignItems: 'center',
       gap: 6,
-      maxWidth: '100%',
+      maxWidth: 240,
       padding: '5px 8px',
       borderRadius: 999,
       border: '1px solid var(--dsw-alias-border-l1)',
