@@ -918,6 +918,22 @@ test('a card appears for a Session you are not looking at', () => {
   harness.dispose();
 });
 
+test('the cards follow the split status service', () => {
+  /*
+   * The 0.2.3 runtime keeps the status table in its own service and throws on
+   * `uiSession.sessionStatus`. Reading the property once, at apply time, left
+   * the card engine with no table at all: chimes kept ringing while not one
+   * card ever appeared. This harness fails loudly if that read comes back.
+   */
+  const harness = makeHarness({ splitStatus: true });
+  hook.resetGuard();
+  plugin.apply(harness.ctx);
+  harness.setById('s1', { id: 's1', displayTitle: 'Fix the build', retainedBy: {} });
+  harness.publish(new Map([['s1', pendingApproval()]]));
+  assert.equal(hook.cards().length, 1, 'the split service still feeds the cards');
+  harness.dispose();
+});
+
 test('the Session in the main view never gets a card', () => {
   const harness = applyFresh();
   harness.setById('s1', { id: 's1', displayTitle: 'Here', retainedBy: { mainView: 1 } });

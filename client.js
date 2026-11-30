@@ -855,14 +855,16 @@ const STATUS_RETRY_LIMIT = 25;
      * chime path.
      */
     function startCardEngine(ctx, store) {
-      const uiSession = runtimeService(ctx, 'uiSession');
-      let observable;
-      try {
-        observable = uiSession?.sessionStatus;
-      } catch {
-        observable = undefined;
-      }
-      if (!observable || typeof observable.subscribe !== 'function') return () => {};
+      /*
+       * The status table is its own service on the split runtime, and a bare
+       * `uiSession.sessionStatus` read throws there. Resolving it once, at
+       * apply time, left this engine with no table at all while the chime path
+       * — which retries — kept working, so every card silently disappeared.
+       * Same resolver and same retry as the chime engine, for the same reason.
+       */
+      let observable = statusService(ctx);
+      let attempts = 0;
+      let retry;
       const sessions = runtimeService(ctx, 'sessions');
       const list = sessions?.list;
       const summaryOf = (sessionId) => {
@@ -879,9 +881,10 @@ const STATUS_RETRY_LIMIT = 25;
           return undefined;
         }
       };
-      let previous = snapshotOf(observable) ?? new Map();
+      let previous = new Map();
       let main = mainOf();
       let stopped = false;
+      let offStatus = () => {};
       const sync = () => {
         if (stopped) return;
         /*
@@ -908,10 +911,35 @@ const STATUS_RETRY_LIMIT = 25;
           console.warn('[sound-alerts] skipped one card update', error);
         }
       };
-      const offStatus = observable.subscribe(sync);
+      const attach = () => {
+        if (stopped) return;
+        const next = statusService(ctx);
+        if (!next || typeof next.subscribe !== 'function') {
+          if (attempts === 0) {
+            try {
+              globalThis.console?.warn?.('[sound-alerts] Session status not ready yet; cards retrying');
+            } catch {
+              /* console unavailable */
+            }
+          }
+          attempts += 1;
+          if (attempts <= STATUS_RETRY_LIMIT) retry = globalThis.setTimeout(attach, STATUS_RETRY_MS);
+          return;
+        }
+        observable = next;
+        previous = snapshotOf(next) ?? new Map();
+        offStatus = next.subscribe(sync);
+        sync();
+      };
       const offList = typeof list?.subscribe === 'function' ? list.subscribe(sync) : () => {};
+      attach();
       return () => {
         stopped = true;
+        try {
+          globalThis.clearTimeout?.(retry);
+        } catch {
+          /* no timer host */
+        }
         try {
           offStatus?.();
         } catch {
