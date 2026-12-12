@@ -96,10 +96,12 @@ most one chime plays per status change (approval > question > completion).
 
 ## Requirements
 
-DSH `^0.2.3-alpha.2` (`engines.dsh`) — that is 0.2.3 and later 0.2.x, not 0.3.
-In 0.2.3 the Session status table became its own Client service,
-`uiSession.sessionStatus`; the client half reads it with `ctx.get`, so it does
-not depend on the service being declared in `inject`.
+DSH `^0.3.0-rc.1` (`engines.dsh`) — 0.3.0-rc.1 and later 0.3.x from this line.
+The Session status table is the Client service `uiSession.sessionStatus`; the
+client half reads it with `ctx.get`, so it does not depend on that service being
+declared in `inject`. The three `dsh.client.inject` entries are the packages
+that provide the slots this plugin draws into (`ui-session`, `ui-conversation`,
+`ui-session-status`).
 
 ## Install
 
@@ -147,8 +149,8 @@ profile references that exact path.
 ## How it works
 
 `client.js` subscribes to the Browser-side Session status snapshot
-(`running`, `pendingInteraction`, `completionUnread`) — its own service since
-DSH 0.2.3, a `uiSession` property before that, both read with `ctx.get` — and
+(`running`, `pendingInteraction`, `completionUnread`) — a Client service since
+DSH 0.2.3, read with `ctx.get` — and
 diffs consecutive snapshots. Audio is synthesized with the Web Audio API,
 so no asset files or network requests are involved. A base gain of 3 is applied
 to every envelope, so the default 100% is already 1.5× the original level and
